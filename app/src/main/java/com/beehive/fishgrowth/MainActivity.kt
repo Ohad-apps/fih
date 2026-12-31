@@ -3,1814 +3,1834 @@ package com.beehive.fishgrowth
 import android.app.Activity
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.graphics.*
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
+import android.graphics.PointF
+import android.graphics.Rect
+import android.hardware.input.InputManager
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
-import android.view.Display
-import android.view.InputDevice
-import android.view.KeyEvent
-import android.view.MotionEvent
-import androidx.appcompat.app.AppCompatActivity
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.canvas.Canvas
-import androidx.compose.foundation.canvas.drawCircle
-import androidx.compose.foundation.canvas.drawImage
-import androidx.compose.foundation.canvas.drawRect
-import androidx.compose.foundation.canvas.drawRoundRect
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.spacedBy
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DerivedState
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Rect
-import androidx.compose.ui.graphics.vertex.VertexMode
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.drawContext
-import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.pointerInteropFilter
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.platform.setContent
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.px
-import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
-import androidx.core.view.ViewCompat
+import android.util.DisplayMetrics
+import android.util.Log
+import android.view.*
+import android.view.accessibility.AccessibilityEvent
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import androidx.core.view.WindowInsetsControllerCompat
 import java.util.Random
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
-import kotlin.math.sqrt
+import kotlin.math.PI
+import kotlin.math.abs
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : Activity() {
+
+    private var gameView: GameView? = null
+    private var vibrator: Vibrator? = null
+    private val gamepadListener = GamepadListener()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { GameScreen() }
+        requestWindowFeature(Window.FEATURE_NO_TITLE)
+        window.setFlags(
+            WindowManager.LayoutParams.FLAG_FULLSCREEN,
+            WindowManager.LayoutParams.FLAG_FULLSCREEN
+        )
+        window.setFlags(
+            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        )
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE)
+
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val insetsController = WindowInsetsControllerCompat(window, window.decorView)
+        insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        insetsController.hide(WindowInsetsCompat.Type.systemBars())
+
+        vibrator = getSystemService(Vibrator::class.java)
+
+        val displayMetrics = DisplayMetrics()
+        windowManager.defaultDisplay.getRealMetrics(displayMetrics)
+        val screenWidth = displayMetrics.widthPixels
+        val screenHeight = displayMetrics.heightPixels
+
+        gameView = GameView(this, screenWidth, screenHeight, vibrator!!, this)
+        setContentView(gameView!!)
+
+        val inputManager = getSystemService(InputManager::class.java)
+        inputManager.registerInputDeviceListener(gamepadListener, Handler(Looper.getMainLooper()))
     }
-    
-    override fun onPause() {
-        super.onPause()
-        GameEngine.instance?.pause()
-    }
-    
+
     override fun onResume() {
         super.onResume()
-        GameEngine.instance?.resume()
+        gameView?.resume()
+        hideSystemUi()
     }
-    
+
+    override fun onPause() {
+        super.onPause()
+        gameView?.pause()
+    }
+
+    override fun onDestroy() {
+        val inputManager = getSystemService(InputManager::class.java)
+        inputManager.unregisterInputDeviceListener(gamepadListener)
+        gameView?.destroy()
+        super.onDestroy()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemUi()
+    }
+
+    private fun hideSystemUi() {
+        window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+            or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+            or View.SYSTEM_UI_FLAG_FULLSCREEN)
+    }
+
+    private class GamepadListener : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(deviceId: Int) {
+            GameView.onGamepadConnected()
+        }
+        override fun onInputDeviceRemoved(deviceId: Int) {
+            GameView.onGamepadDisconnected()
+        }
+        override fun onInputDeviceChanged(deviceId: Int) {}
+    }
+
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
-        if (event.source and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK) {
-            GameEngine.instance?.onGamepadMotion(event)
-            return true
-        }
-        return super.onGenericMotionEvent(event)
+        return gameView?.onGenericMotionEvent(event) ?: super.onGenericMotionEvent(event)
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        return gameView?.onKeyDown(keyCode, event) ?: super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        return gameView?.onKeyUp(keyCode, event) ?: super.onKeyUp(keyCode, event)
     }
 }
 
-data class Vec2(val x: Float, val y: Float) {
-    operator fun plus(other: Vec2) = Vec2(x + other.x, y + other.y)
-    operator fun minus(other: Vec2) = Vec2(x - other.x, y - other.y)
-    operator fun times(scalar: Float) = Vec2(x * scalar, y * scalar)
-    operator fun div(scalar: Float) = Vec2(x / scalar, y / scalar)
-    fun length(): Float = sqrt(x * x + y * y)
-    fun normalized(): Vec2 { val l = length(); return if (l > 0) this / l else Vec2(0f, 0f) }
-    fun angle(): Float = atan2(y, x)
-    fun lerp(target: Vec2, t: Float): Vec2 = this + (target - this) * t
-    fun distanceTo(other: Vec2): Float = (this - other).length()
-    fun clamp(maxLen: Float): Vec2 { val l = length(); return if (l > maxLen) normalized() * maxLen else this }
-}
+class GameView(context: Context, private val screenWidth: Int, private val screenHeight: Int, private val vibrator: Vibrator, private val activity: Activity) : View(context) {
 
-enum class GameMode { MENU, PLAYING, PAUSED, SETTINGS, GAME_OVER }
-enum class JoystickMode { VIRTUAL, TAP_TO_MOVE }
-enum class FishSpecies { MINNOW, PERCH, BASS, PIKE, SHARK }
-enum class FishBehavior { WANDER, FLEE, CHASE, AMBUSH, PATROL }
-enum class HazardType { HOOK, JELLYFISH }
-
-data class TierData(
-    val tier: Int,
-    val size: Float,
-    val speed: Float,
-    val turnRate: Float,
-    val color: Color
-)
-
-data class SpeciesData(
-    val species: FishSpecies,
-    val minTier: Int,
-    val maxTier: Int,
-    val behavior: FishBehavior,
-    val baseScore: Int,
-    val baseSize: Float,
-    val color: Color
-)
-
-data class Entity(
-    val id: Int,
-    var position: Vec2,
-    var velocity: Vec2,
-    var rotation: Float,
-    val tier: Int,
-    val species: FishSpecies?,
-    val isPlayer: Boolean,
-    val isHazard: Boolean,
-    val hazardType: HazardType?,
-    var health: Int,
-    var maxHealth: Int,
-    var alive: Boolean = true,
-    var despawnTimer: Float = 0f,
-    var state: String = "idle",
-    var targetPosition: Vec2? = null,
-    var warningTimer: Float = 0f,
-    var invincibilityTimer: Float = 0f,
-    var knockbackVelocity: Vec2 = Vec2(0f, 0f),
-    var patrolPoints: List<Vec2> = emptyList(),
-    var patrolIndex: Int = 0
-)
-
-class GameEngine private constructor(private val context: Context) {
     companion object {
-        @Volatile private var INSTANCE: GameEngine? = null
-        fun getInstance(context: Context): GameEngine {
-            return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: GameEngine(context).also { INSTANCE = it }
-            }
-        }
-        val instance: GameEngine? get() = INSTANCE
-    }
-    
-    val random = Random()
-    val prefs: SharedPreferences = context.getSharedPreferences("fish_growth_game", Context.MODE_PRIVATE)
-    val vibrator: Vibrator? = context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator?
-    
-    // Screen dimensions
-    var screenWidth: Float = 0f
-    var screenHeight: Float = 0f
-    var safeLeft: Float = 0f
-    var safeTop: Float = 0f
-    var safeRight: Float = 0f
-    var safeBottom: Float = 0f
-    
-    // World bounds (4x screen)
-    val worldWidth: Float = 11200f
-    val worldHeight: Float = 7008f
-    
-    // Camera
-    var cameraPosition: Vec2 = Vec2(0f, 0f)
-    val cameraSmoothing: Float = 0.08f
-    
-    // Game state
-    var mode: GameMode = GameMode.MENU
-    var score: Int = 0
-    var tier: Int = 1
-    var highScore: Int = 0
-    var highScoreTier: Int = 1
-    var hunger: Float = 100f
-    var health: Int = 3
-    var maxHealth: Int = 3
-    var fishEaten: Int = 0
-    var survivalTime: Float = 0f
-    var gamepadConnected: Boolean = false
-    var joystickMode: JoystickMode = JoystickMode.VIRTUAL
-    var hapticsEnabled: Boolean = true
-    var musicVolume: Float = 0.8f
-    var sfxVolume: Float = 1.0f
-    var tapToMoveTarget: Vec2? = null
-    var tapIndicatorTimer: Float = 0f
-    
-    // Entities
-    var entities: MutableList<Entity> = mutableStateListOf()
-    var playerEntity: Entity? = null
-    var nextEntityId: Int = 1
-    
-    // Spawning
-    var spawnTimer: Float = 0f
-    var nextSpawnTime: Float = 1f
-    val maxActiveEntities: Int = 30
-    
-    // Virtual Joystick
-    var joystickActive: Boolean = false
-    var joystickBasePos: Vec2 = Vec2(0f, 0f)
-    var joystickStickPos: Vec2 = Vec2(0f, 0f)
-    var joystickVector: Vec2 = Vec2(0f, 0f)
-    val joystickRadius: Float = 120f // dp, will be converted
-    val joystickDeadZone: Float = 0.15f
-    var joystickFadeAlpha: Float = 0f
-    var joystickVisible: Boolean = false
-    
-    // Pause/Menu
-    var pauseButtonRect: Rect = Rect(0f, 0f, 96f, 96f)
-    var settingsButtonRect: Rect = Rect(0f, 0f, 96f, 96f)
-    
-    // Parallax layers
-    val parallaxOffsets = FloatArray(3) { 0f }
-    val parallaxSpeeds = floatArrayOf(0.1f, 0.3f, 0.6f)
-    
-    // Tier data (12 tiers)
-    val tierData = listOf(
-        TierData(1, 32f, 180f, 6.0f, Color(0xFF4ECDC4)),
-        TierData(2, 40f, 200f, 5.8f, Color(0xFF4ECDC4)),
-        TierData(3, 48f, 220f, 5.6f, Color(0xFF4ECDC4)),
-        TierData(4, 64f, 240f, 5.4f, Color(0xFF4ECDC4)),
-        TierData(5, 80f, 260f, 5.0f, Color(0xFF4ECDC4)),
-        TierData(6, 96f, 280f, 4.6f, Color(0xFFFFD166)),
-        TierData(7, 112f, 300f, 4.2f, Color(0xFFFFD166)),
-        TierData(8, 128f, 320f, 3.8f, Color(0xFFFFD166)),
-        TierData(9, 160f, 350f, 3.5f, Color(0xFFFFD166)),
-        TierData(10, 192f, 380f, 3.3f, Color(0xFFFFD166)),
-        TierData(11, 224f, 400f, 3.2f, Color(0xFFFF6B6B)),
-        TierData(12, 256f, 420f, 3.2f, Color(0xFFFF6B6B))
-    )
-    
-    // Species data
-    val speciesData = listOf(
-        SpeciesData(FishSpecies.MINNOW, 1, 3, FishBehavior.WANDER, 10, 24f, Color(0xFF74B9FF)),
-        SpeciesData(FishSpecies.PERCH, 2, 5, FishBehavior.FLEE, 25, 32f, Color(0xFF55EFC4)),
-        SpeciesData(FishSpecies.BASS, 4, 7, FishBehavior.CHASE, 50, 48f, Color(0xFF00B894)),
-        SpeciesData(FishSpecies.PIKE, 6, 9, FishBehavior.AMBUSH, 100, 64f, Color(0xFFE17055)),
-        SpeciesData(FishSpecies.SHARK, 8, 11, FishBehavior.PATROL, 200, 96f, Color(0xFF636E72))
-    )
-    
-    init {
-        loadSettings()
-        loadHighScore()
-    }
-    
-    fun loadSettings() {
-        joystickMode = if (prefs.getString("joystick_mode", "virtual") == "tap") JoystickMode.TAP_TO_MOVE else JoystickMode.VIRTUAL
-        hapticsEnabled = prefs.getBoolean("haptics", true)
-        musicVolume = prefs.getFloat("music_vol", 0.8f)
-        sfxVolume = prefs.getFloat("sfx_vol", 1.0f)
-    }
-    
-    fun saveSettings() {
-        prefs.edit()
-            .putString("joystick_mode", if (joystickMode == JoystickMode.TAP_TO_MOVE) "tap" else "virtual")
-            .putBoolean("haptics", hapticsEnabled)
-            .putFloat("music_vol", musicVolume)
-            .putFloat("sfx_vol", sfxVolume)
-            .apply()
-    }
-    
-    fun loadHighScore() {
-        highScore = prefs.getInt("high_score", 0)
-        highScoreTier = prefs.getInt("high_score_tier", 1)
-    }
-    
-    fun saveHighScore() {
-        if (score > highScore) {
-            highScore = score
-            highScoreTier = tier
+        private var gamepadConnected = false
+        private var tapToMoveEnabled = false
+        private var joystickEnabled = true
+        private var hapticsEnabled = true
+        private var musicVolume = 0.8f
+        private var sfxVolume = 0.9f
+        private var highScore = 0
+
+        fun onGamepadConnected() { gamepadConnected = true }
+        fun onGamepadDisconnected() { gamepadConnected = false }
+        fun isGamepadConnected(): Boolean = gamepadConnected
+        fun isTapToMoveEnabled(): Boolean = tapToMoveEnabled
+        fun isJoystickEnabled(): Boolean = joystickEnabled
+        fun isHapticsEnabled(): Boolean = hapticsEnabled
+        fun getMusicVolume(): Float = musicVolume
+        fun getSfxVolume(): Float = sfxVolume
+        fun getHighScore(): Int = highScore
+        fun setHighScore(score: Int) { highScore = score; saveSettings() }
+        fun setTapToMoveEnabled(enabled: Boolean) { tapToMoveEnabled = enabled; if (enabled) joystickEnabled = false; saveSettings() }
+        fun setJoystickEnabled(enabled: Boolean) { joystickEnabled = enabled; if (enabled) tapToMoveEnabled = false; saveSettings() }
+        fun setHapticsEnabled(enabled: Boolean) { hapticsEnabled = enabled; saveSettings() }
+        fun setMusicVolume(vol: Float) { musicVolume = vol; saveSettings() }
+        fun setSfxVolume(vol: Float) { sfxVolume = vol; saveSettings() }
+
+        private fun saveSettings() {
+            val prefs = (GameView::class.java.getDeclaredField("context").get(null) as Context).getSharedPreferences("game_settings", Context.MODE_PRIVATE)
             prefs.edit()
+                .putBoolean("tap_to_move", tapToMoveEnabled)
+                .putBoolean("joystick_enabled", joystickEnabled)
+                .putBoolean("haptics_enabled", hapticsEnabled)
+                .putFloat("music_volume", musicVolume)
+                .putFloat("sfx_volume", sfxVolume)
                 .putInt("high_score", highScore)
-                .putInt("high_score_tier", highScoreTier)
                 .apply()
         }
     }
-    
-    fun resetHighScore() {
-        highScore = 0
-        highScoreTier = 1
-        prefs.edit()
-            .putInt("high_score", 0)
-            .putInt("high_score_tier", 1)
-            .apply()
+
+    init {
+        loadSettings()
+        initializeGame()
     }
-    
-    fun startNewGame() {
-        mode = GameMode.PLAYING
-        score = 0
-        tier = 1
-        hunger = 100f
-        health = 3
-        maxHealth = 3
-        fishEaten = 0
-        survivalTime = 0f
-        entities.clear()
-        nextEntityId = 1
-        spawnTimer = 0f
-        nextSpawnTime = 0.8f + random.nextFloat() * 0.7f
-        parallaxOffsets.fill(0f)
-        
-        // Create player at center of world
-        val startPos = Vec2(worldWidth / 2f, worldHeight / 2f)
-        playerEntity = createPlayer(startPos)
-        entities.add(playerEntity!!)
-        cameraPosition = startPos
+
+    private fun loadSettings() {
+        val prefs = context.getSharedPreferences("game_settings", Context.MODE_PRIVATE)
+        tapToMoveEnabled = prefs.getBoolean("tap_to_move", false)
+        joystickEnabled = prefs.getBoolean("joystick_enabled", true)
+        hapticsEnabled = prefs.getBoolean("haptics_enabled", true)
+        musicVolume = prefs.getFloat("music_volume", 0.8f)
+        sfxVolume = prefs.getFloat("sfx_volume", 0.9f)
+        highScore = prefs.getInt("high_score", 0)
     }
-    
-    fun createPlayer(position: Vec2): Entity {
-        val td = tierData[tier - 1]
-        return Entity(
-            id = nextEntityId++,
-            position = position,
-            velocity = Vec2(0f, 0f),
-            rotation = 0f,
-            tier = tier,
-            species = null,
-            isPlayer = true,
-            isHazard = false,
-            hazardType = null,
-            health = health,
-            maxHealth = maxHealth
-        )
+
+    private val paint = Paint().apply { isAntiAlias = true; isFilterBitmap = true }
+    private val textPaint = Paint().apply { isAntiAlias = true; textSize = 32f; color = Color.WHITE; typeface = Typeface.DEFAULT_BOLD }
+    private val hudPaint = Paint().apply { isAntiAlias = true; textSize = 28f; color = Color.WHITE; typeface = Typeface.DEFAULT_BOLD }
+    private val buttonPaint = Paint().apply { isAntiAlias = true }
+    private val joystickPaint = Paint().apply { isAntiAlias = true }
+    private val fontMetrics = Paint.FontMetrics()
+
+    private var running = false
+    private val handler = Handler(Looper.getMainLooper())
+    private val random = Random()
+
+    private var gameState = GameState.MENU
+    private var menuSelection = 0
+    private var pauseSelection = 0
+    private var settingsSelection = 0
+    private var gameOverSelection = 0
+
+    private lateinit var player: Player
+    private lateinit var spawner: Spawner
+    private lateinit var camera: CameraController
+    private lateinit var hud: HUD
+    private lateinit var virtualJoystick: VirtualJoystick
+    private val entities = mutableListOf<Entity>()
+    private val particles = mutableListOf<Particle>()
+
+    private val safeLeft: Float
+    private val safeTop: Float
+    private val safeRight: Float
+    private val safeBottom: Float
+    private val safeWidth: Float
+    private val safeHeight: Float
+    private val levelBounds: RectF
+    private val joystickZoneRight: Float
+
+    private var lastFrameTime = 0L
+    private var deltaTime = 0f
+    private var frameCount = 0
+    private var fps = 0
+    private var fpsTimer = 0f
+
+    private var tapToMoveTarget: PointF? = null
+
+    enum class GameState { BOOT, MENU, PLAYING, PAUSED, SETTINGS, GAME_OVER }
+
+    init {
+        safeLeft = screenWidth * 0.1f
+        safeTop = screenHeight * 0.1f
+        safeRight = screenWidth * 0.9f
+        safeBottom = screenHeight * 0.9f
+        safeWidth = safeRight - safeLeft
+        safeHeight = safeBottom - safeTop
+        levelBounds = RectF(-screenWidth * 1.5f, -screenHeight * 1.5f, screenWidth * 2.5f, screenHeight * 2.5f)
+        joystickZoneRight = screenWidth / 3f
+
+        virtualJoystick = VirtualJoystick(safeLeft + 120f, safeBottom - 120f, 120f, screenWidth)
     }
-    
-    fun pause() {
-        if (mode == GameMode.PLAYING) {
-            mode = GameMode.PAUSED
-        }
+
+    private fun initializeGame() {
+        player = Player(screenWidth / 2f, screenHeight / 2f)
+        spawner = Spawner(screenWidth, screenHeight, levelBounds, player)
+        camera = CameraController(screenWidth, screenHeight, levelBounds)
+        hud = HUD(safeLeft, safeTop, safeRight, safeBottom, safeWidth, safeHeight)
     }
-    
+
     fun resume() {
-        if (mode == GameMode.PAUSED) {
-            mode = GameMode.PLAYING
+        if (!running) {
+            running = true
+            lastFrameTime = System.nanoTime()
+            gameLoop()
         }
     }
-    
-    fun restart() {
-        startNewGame()
+
+    fun pause() {
+        running = false
     }
-    
-    fun goToMenu() {
-        mode = GameMode.MENU
-        saveHighScore()
-        entities.clear()
+
+    fun destroy() {
+        pause()
     }
-    
-    fun openSettings() {
-        if (mode == GameMode.PLAYING || mode == GameMode.PAUSED) {
-            mode = GameMode.SETTINGS
-        } else if (mode == GameMode.MENU) {
-            mode = GameMode.SETTINGS
-        }
+
+    private fun gameLoop() {
+        if (!running) return
+        val now = System.nanoTime()
+        deltaTime = (now - lastFrameTime) / 1_000_000_000f
+        lastFrameTime = now
+
+        if (deltaTime > 0.1f) deltaTime = 0.1f
+
+        update(deltaTime)
+        postInvalidate()
+
+        frameCount++
+        fpsTimer += deltaTime
+        if (fpsTimer >= 1f) { fps = frameCount; frameCount = 0; fpsTimer = 0f }
+
+        handler.postDelayed(::gameLoop, 16)
     }
-    
-    fun closeSettings() {
-        saveSettings()
-        if (entities.isNotEmpty() && playerEntity != null) {
-            mode = if (health <= 0) GameMode.GAME_OVER else GameMode.PLAYING
-        } else {
-            mode = GameMode.MENU
-        }
-    }
-    
-    fun onGamepadMotion(event: MotionEvent) {
-        val leftX = event.getAxisValue(MotionEvent.AXIS_X)
-        val leftY = event.getAxisValue(MotionEvent.AXIS_Y)
-        val deadZone = 0.15f
-        if (abs(leftX) > deadZone || abs(leftY) > deadZone) {
-            joystickVector = Vec2(leftX, -leftY).clamp(1f)
-            gamepadConnected = true
-            joystickVisible = false
-        } else {
-            joystickVector = Vec2(0f, 0f)
-        }
-    }
-    
-    fun getMoveVector(): Vec2 {
-        if (gamepadConnected) {
-            return joystickVector
-        }
-        if (joystickMode == JoystickMode.TAP_TO_MOVE) {
-            tapToMoveTarget?.let { target ->
-                val player = playerEntity ?: return Vec2(0f, 0f)
-                val dir = (target - player.position).normalized()
-                if (player.position.distanceTo(target) < 50f) {
-                    tapToMoveTarget = null
+
+    private fun update(dt: Float) {
+        when (gameState) {
+            GameState.BOOT -> {
+                bootTimer += dt
+                if (bootTimer >= 1.2f) { gameState = GameState.MENU; bootTimer = 0f }
+            }
+            GameState.PLAYING -> {
+                if (!gamepadConnected && joystickEnabled && !tapToMoveEnabled) {
+                    virtualJoystick.update(dt)
                 }
-                return dir
+                val moveVec = getMoveVector()
+                player.update(dt, moveVec, camera)
+
+                spawner.update(dt, player.tier, entities)
+                entities.removeIf { it.update(dt, player, camera, entities, particles) }
+                particles.removeIf { it.update(dt) }
+
+                camera.update(dt, player.x, player.y)
+
+                hud.update(dt, player, highScore)
+
+                if (player.health <= 0) {
+                    gameState = GameState.GAME_OVER
+                    gameOverSelection = 0
+                    if (player.score > highScore) { highScore = player.score; saveHighScore() }
+                    vibrateDeath()
+                }
             }
-            return Vec2(0f, 0f)
+            GameState.PAUSED, GameState.SETTINGS, GameState.GAME_OVER, GameState.MENU -> {}
         }
-        return if (joystickActive) joystickVector else Vec2(0f, 0f)
     }
-    
-    fun vibrate(pattern: VibrationPattern) {
-        if (!hapticsEnabled || vibrator == null) return
-        try {
-            when (pattern) {
-                VibrationPattern.EAT_TIERUP -> vibrator?.vibrate(VibrationEffect.createOneShot(12, VibrationEffect.DEFAULT_AMPLITUDE))
-                VibrationPattern.DEATH -> vibrator?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 30, 10, 30), -1))
+
+    private var bootTimer = 0f
+
+    private fun getMoveVector(): PointF {
+        if (gamepadConnected) {
+            val x = gamepadLeftStickX
+            val y = gamepadLeftStickY
+            if (abs(x) > 0.15f || abs(y) > 0.15f) return PointF(x, y)
+        }
+        if (tapToMoveEnabled && tapToMoveTarget != null) {
+            val dx = tapToMoveTarget!!.x - player.x
+            val dy = tapToMoveTarget!!.y - player.y
+            val dist = hypot(dx, dy)
+            if (dist > 10f) return PointF(dx / dist, dy / dist)
+            return PointF(0f, 0f)
+        }
+        if (joystickEnabled && !gamepadConnected) {
+            return virtualJoystick.getDirection()
+        }
+        return PointF(0f, 0f)
+    }
+
+    private fun vibrateEat() { if (hapticsEnabled) vibrator.vibrate(VibrationEffect.createOneShot(12, VibrationEffect.DEFAULT_AMPLITUDE)) }
+    private fun vibrateTierUp() { if (hapticsEnabled) vibrator.vibrate(VibrationEffect.createOneShot(12, VibrationEffect.DEFAULT_AMPLITUDE)) }
+    private fun vibrateHurt() { if (hapticsEnabled) vibrator.vibrate(VibrationEffect.createOneShot(30, VibrationEffect.DEFAULT_AMPLITUDE)) }
+    private fun vibrateDeath() { if (hapticsEnabled) vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 30, 10, 30), -1)) }
+
+    private fun saveHighScore() {
+        context.getSharedPreferences("game_settings", Context.MODE_PRIVATE).edit().putInt("high_score", highScore).apply()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        canvas.save()
+        canvas.translate(-camera.x, -camera.y)
+
+        drawBackground(canvas)
+        drawEntities(canvas)
+        drawParticles(canvas)
+        drawPlayer(canvas)
+
+        canvas.restore()
+
+        drawHUD(canvas)
+        drawJoystick(canvas)
+        drawOverlay(canvas)
+    }
+
+    private fun drawBackground(canvas: Canvas) {
+        val parallax1 = 0.25f
+        val parallax2 = 0.5f
+        val camX = camera.x
+        val camY = camera.y
+
+        paint.color = Color.parseColor("#0E2A47")
+        canvas.drawRect(levelBounds, paint)
+
+        paint.color = Color.parseColor("#144D6E")
+        val offsetX1 = (camX * parallax1) % screenWidth
+        val offsetY1 = (camY * parallax1) % screenHeight
+        for (i in -1..1) for (j in -1..1) {
+            canvas.drawRect(
+                i * screenWidth + offsetX1, j * screenHeight + offsetY1,
+                (i + 1) * screenWidth + offsetX1, (j + 1) * screenHeight + offsetY1,
+                paint
+            )
+        }
+
+        paint.color = Color.parseColor("#1AA3A3")
+        val offsetX2 = (camX * parallax2) % screenWidth
+        val offsetY2 = (camY * parallax2) % screenHeight
+        for (i in -1..1) for (j in -1..1) {
+            canvas.drawRect(
+                i * screenWidth + offsetX2, j * screenHeight + offsetY2,
+                (i + 1) * screenWidth + offsetX2, (j + 1) * screenHeight + offsetY2,
+                paint
+            )
+        }
+    }
+
+    private fun drawEntities(canvas: Canvas) {
+        for (entity in entities) { entity.draw(canvas, paint) }
+    }
+
+    private fun drawParticles(canvas: Canvas) {
+        for (particle in particles) { particle.draw(canvas, paint) }
+    }
+
+    private fun drawPlayer(canvas: Canvas) {
+        player.draw(canvas, paint)
+    }
+
+    private fun drawHUD(canvas: Canvas) {
+        hud.draw(canvas, hudPaint, player, highScore, gamepadConnected, joystickEnabled, tapToMoveEnabled)
+    }
+
+    private fun drawJoystick(canvas: Canvas) {
+        if (joystickEnabled && !gamepadConnected && !tapToMoveEnabled && virtualJoystick.isVisible) {
+            virtualJoystick.draw(canvas, joystickPaint)
+        }
+    }
+
+    private fun drawOverlay(canvas: Canvas) {
+        when (gameState) {
+            GameState.BOOT -> drawBootScreen(canvas)
+            GameState.MENU -> drawMainMenu(canvas)
+            GameState.PLAYING -> {}
+            GameState.PAUSED -> drawPauseOverlay(canvas)
+            GameState.SETTINGS -> drawSettingsOverlay(canvas)
+            GameState.GAME_OVER -> drawGameOver(canvas)
+        }
+    }
+
+    private fun drawBootScreen(canvas: Canvas) {
+        paint.color = Color.parseColor("#0A1628")
+        canvas.drawRect(0f, 0f, screenWidth.toFloat(), screenHeight.toFloat(), paint)
+
+        val centerX = screenWidth / 2f
+        val centerY = screenHeight / 2f
+
+        paint.color = Color.parseColor("#1AA3A3")
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 8f
+        val logoScale = 0.8f + 0.2f * min(1f, bootTimer / 0.6f)
+        canvas.drawCircle(centerX, centerY, 128f * logoScale, paint)
+
+        paint.style = Paint.Style.FILL
+        paint.strokeWidth = 1f
+
+        val dotPhase = (bootTimer * 3) % 1f
+        for (i in 0..2) {
+            val dotPhase2 = (dotPhase + i * 0.33f) % 1f
+            val alpha = (1f - abs(dotPhase2 - 0.5f) * 2f) * 255
+            paint.color = Color.argb(alpha.toInt(), 255, 107, 107)
+            canvas.drawCircle(centerX - 24f + i * 24f, centerY + 160f, 8f, paint)
+        }
+
+        textPaint.textSize = 18f
+        textPaint.color = Color.parseColor("#B0BEC5")
+        val versionText = "v1.0.0  •  CC0 Assets"
+        val versionWidth = textPaint.measureText(versionText)
+        canvas.drawText(versionText, centerX - versionWidth / 2, safeBottom - 40f, textPaint)
+    }
+
+    private fun drawMainMenu(canvas: Canvas) {
+        paint.color = Color.parseColor("#0A1628")
+        canvas.drawRect(0f, 0f, screenWidth.toFloat(), screenHeight.toFloat(), paint)
+
+        val centerX = screenWidth / 2f
+        val centerY = safeTop + 180f + safeHeight / 2f
+
+        textPaint.textSize = 72f
+        textPaint.color = Color.WHITE
+        val title = "FISH GROWTH GAME"
+        val titleWidth = textPaint.measureText(title)
+        canvas.drawText(title, centerX - titleWidth / 2, centerY - 200f, textPaint)
+
+        val btnWidth = 280f
+        val btnHeight = 80f
+        val btnSpacing = 16f
+        val startY = centerY - 40f
+
+        val buttons = arrayOf("PLAY", "SETTINGS", "HIGH SCORE: ${if (highScore > 0) highScore else "—"}")
+        for (i in buttons.indices) {
+            val btnX = centerX - btnWidth / 2
+            val btnY = startY + i * (btnHeight + btnSpacing)
+            val selected = (i == menuSelection)
+
+            buttonPaint.color = if (selected) Color.parseColor("#FFD166") else if (i == 0) Color.parseColor("#FF6B6B") else if (i == 1) Color.parseColor("#4ECDC4") else Color.parseColor("#1AA3A3")
+            buttonPaint.style = Paint.Style.FILL
+            val radius = 16f
+            canvas.drawRoundRect(RectF(btnX, btnY, btnX + btnWidth, btnY + btnHeight), radius, radius, buttonPaint)
+
+            buttonPaint.color = Color.WHITE
+            buttonPaint.style = Paint.Style.STROKE
+            buttonPaint.strokeWidth = if (selected) 4f else 2f
+            canvas.drawRoundRect(RectF(btnX, btnY, btnX + btnWidth, btnY + btnHeight), radius, radius, buttonPaint)
+            buttonPaint.style = Paint.Style.FILL
+            buttonPaint.strokeWidth = 1f
+
+            textPaint.textSize = 28f
+            textPaint.color = Color.WHITE
+            val btnText = buttons[i]
+            val textWidth = textPaint.measureText(btnText)
+            canvas.drawText(btnText, btnX + (btnWidth - textWidth) / 2, btnY + btnHeight / 2 + 10f, textPaint)
+        }
+
+        textPaint.textSize = 18f
+        textPaint.color = Color.parseColor("#B0BEC5")
+        val versionText = "v1.0.0  •  CC0 Assets"
+        val versionWidth = textPaint.measureText(versionText)
+        canvas.drawText(versionText, centerX - versionWidth / 2, safeBottom - 40f, textPaint)
+    }
+
+    private fun drawPauseOverlay(canvas: Canvas) {
+        drawScrim(canvas)
+
+        val modalWidth = min(1200f, safeWidth * 0.9f)
+        val modalHeight = min(900f, safeHeight * 0.7f)
+        val modalX = (screenWidth - modalWidth) / 2f
+        val modalY = (screenHeight - modalHeight) / 2f
+
+        paint.color = Color.parseColor("#0A1628")
+        paint.style = Paint.Style.FILL
+        canvas.drawRoundRect(RectF(modalX, modalY, modalX + modalWidth, modalY + modalHeight), 24f, 24f, paint)
+
+        paint.color = Color.parseColor("#FF6B6B")
+        paint.strokeWidth = 2f
+        canvas.drawLine(modalX, modalY, modalX + modalWidth, modalY, paint)
+        paint.strokeWidth = 1f
+
+        textPaint.textSize = 32f
+        textPaint.color = Color.WHITE
+        val title = "GAME PAUSED"
+        val titleWidth = textPaint.measureText(title)
+        canvas.drawText(title, modalX + (modalWidth - titleWidth) / 2, modalY + 80f, textPaint)
+
+        val buttons = arrayOf("RESUME", "RESTART", "SETTINGS", "MAIN MENU", "SOUND TOGGLE")
+        val btnWidth = 480f
+        val btnHeight = 80f
+        val btnSpacing = 16f
+        val startY = modalY + 160f
+
+        for (i in buttons.indices) {
+            val btnX = modalX + (modalWidth - btnWidth) / 2
+            val btnY = startY + i * (btnHeight + btnSpacing)
+            val selected = (i == pauseSelection)
+
+            buttonPaint.color = if (selected) Color.parseColor("#FFD166") else Color.parseColor("#1AA3A3")
+            buttonPaint.style = Paint.Style.FILL
+            canvas.drawRoundRect(RectF(btnX, btnY, btnX + btnWidth, btnY + btnHeight), 16f, 16f, buttonPaint)
+
+            buttonPaint.color = Color.WHITE
+            buttonPaint.style = Paint.Style.STROKE
+            buttonPaint.strokeWidth = if (selected) 4f else 2f
+            canvas.drawRoundRect(RectF(btnX, btnY, btnX + btnWidth, btnY + btnHeight), 16f, 16f, buttonPaint)
+            buttonPaint.style = Paint.Style.FILL
+            buttonPaint.strokeWidth = 1f
+
+            textPaint.textSize = 28f
+            textPaint.color = Color.WHITE
+            val btnText = buttons[i]
+            val textWidth = textPaint.measureText(btnText)
+            canvas.drawText(btnText, btnX + (btnWidth - textWidth) / 2, btnY + btnHeight / 2 + 10f, textPaint)
+        }
+
+        textPaint.textSize = 18f
+        textPaint.color = Color.parseColor("#B0BEC5")
+        val versionText = "v1.0.0"
+        val versionWidth = textPaint.measureText(versionText)
+        canvas.drawText(versionText, modalX + (modalWidth - versionWidth) / 2, modalY + modalHeight - 30f, textPaint)
+    }
+
+    private fun drawSettingsOverlay(canvas: Canvas) {
+        drawScrim(canvas)
+
+        val modalWidth = min(1200f, safeWidth * 0.9f)
+        val modalHeight = min(900f, safeHeight * 0.7f)
+        val modalX = (screenWidth - modalWidth) / 2f
+        val modalY = (screenHeight - modalHeight) / 2f
+
+        paint.color = Color.parseColor("#0A1628")
+        paint.style = Paint.Style.FILL
+        canvas.drawRoundRect(RectF(modalX, modalY, modalX + modalWidth, modalY + modalHeight), 24f, 24f, paint)
+
+        paint.color = Color.parseColor("#FF6B6B")
+        paint.strokeWidth = 2f
+        canvas.drawLine(modalX, modalY, modalX + modalWidth, modalY, paint)
+        paint.strokeWidth = 1f
+
+        textPaint.textSize = 32f
+        textPaint.color = Color.WHITE
+        val title = "SETTINGS"
+        val titleWidth = textPaint.measureText(title)
+        canvas.drawText(title, modalX + (modalWidth - titleWidth) / 2, modalY + 80f, textPaint)
+
+        var y = modalY + 140f
+        val leftX = modalX + 60f
+        val rightX = modalX + modalWidth - 60f
+
+        textPaint.textSize = 24f
+        textPaint.color = Color.parseColor("#1AA3A3")
+        canvas.drawText("CONTROLS", leftX, y, textPaint)
+        y += 50f
+
+        drawToggle(canvas, leftX, y, rightX, "Virtual Joystick", joystickEnabled, settingsSelection == 0)
+        y += 70f
+        drawToggle(canvas, leftX, y, rightX, "Tap-to-Move", tapToMoveEnabled, settingsSelection == 1)
+        y += 70f
+        drawToggle(canvas, leftX, y, rightX, "Haptics", hapticsEnabled, settingsSelection == 2)
+        y += 90f
+
+        textPaint.color = Color.parseColor("#1AA3A3")
+        canvas.drawText("AUDIO", leftX, y, textPaint)
+        y += 50f
+
+        drawSlider(canvas, leftX, y, rightX, "Music Volume", musicVolume, settingsSelection == 3)
+        y += 70f
+        drawSlider(canvas, leftX, y, rightX, "SFX Volume", sfxVolume, settingsSelection == 4)
+        y += 90f
+
+        textPaint.color = Color.parseColor("#1AA3A3")
+        canvas.drawText("DATA", leftX, y, textPaint)
+        y += 50f
+
+        drawButton(canvas, leftX, y, rightX - leftX, 60f, "RESET HIGH SCORE", Color.parseColor("#FF6B6B"), settingsSelection == 5)
+        y += 100f
+
+        drawButton(canvas, modalX + (modalWidth - 200f) / 2, y, 200f, 60f, "CLOSE", Color.parseColor("#1AA3A3"), settingsSelection == 6)
+
+        textPaint.textSize = 18f
+        textPaint.color = Color.parseColor("#B0BEC5")
+        val versionText = "v1.0.0"
+        val versionWidth = textPaint.measureText(versionText)
+        canvas.drawText(versionText, modalX + (modalWidth - versionWidth) / 2, modalY + modalHeight - 30f, textPaint)
+    }
+
+    private fun drawToggle(canvas: Canvas, leftX: Float, topY: Float, rightX: Float, label: String, enabled: Boolean, selected: Boolean) {
+        textPaint.textSize = 22f
+        textPaint.color = if (selected) Color.parseColor("#FFD166") else Color.WHITE
+        canvas.drawText(label, leftX, topY + 24f, textPaint)
+
+        val switchWidth = 64f
+        val switchHeight = 36f
+        val switchX = rightX - switchWidth
+        val switchY = topY
+
+        buttonPaint.color = if (enabled) Color.parseColor("#4ECDC4") else Color.parseColor("#333333")
+        buttonPaint.style = Paint.Style.FILL
+        canvas.drawRoundRect(RectF(switchX, switchY, switchX + switchWidth, switchY + switchHeight), 18f, 18f, buttonPaint)
+
+        val thumbSize = 32f
+        val thumbX = if (enabled) switchX + switchWidth - thumbSize - 2f else switchX + 2f
+        val thumbY = switchY + 2f
+        buttonPaint.color = Color.WHITE
+        canvas.drawCircle(thumbX + thumbSize / 2, thumbY + thumbSize / 2, thumbSize / 2, buttonPaint)
+    }
+
+    private fun drawSlider(canvas: Canvas, leftX: Float, topY: Float, rightX: Float, label: String, value: Float, selected: Boolean) {
+        textPaint.textSize = 22f
+        textPaint.color = if (selected) Color.parseColor("#FFD166") else Color.WHITE
+        canvas.drawText("$label: ${(value * 100).toInt()}%", leftX, topY + 24f, textPaint)
+
+        val trackY = topY + 40f
+        val trackHeight = 8f
+        val trackWidth = rightX - leftX
+        val fillWidth = trackWidth * value
+
+        buttonPaint.color = Color.parseColor("#333333")
+        buttonPaint.style = Paint.Style.FILL
+        canvas.drawRoundRect(RectF(leftX, trackY, rightX, trackY + trackHeight), 4f, 4f, buttonPaint)
+
+        buttonPaint.color = Color.parseColor("#1AA3A3")
+        canvas.drawRoundRect(RectF(leftX, trackY, leftX + fillWidth, trackY + trackHeight), 4f, 4f, buttonPaint)
+
+        val thumbSize = 20f
+        val thumbX = leftX + fillWidth - thumbSize / 2
+        val thumbY = trackY + trackHeight / 2
+        buttonPaint.color = Color.WHITE
+        canvas.drawCircle(thumbX, thumbY, thumbSize / 2, buttonPaint)
+    }
+
+    private fun drawButton(canvas: Canvas, x: Float, y: Float, width: Float, height: Float, label: String, color: Int, selected: Boolean) {
+        buttonPaint.color = if (selected) Color.parseColor("#FFD166") else color
+        buttonPaint.style = Paint.Style.FILL
+        canvas.drawRoundRect(RectF(x, y, x + width, y + height), 16f, 16f, buttonPaint)
+
+        buttonPaint.color = Color.WHITE
+        buttonPaint.style = Paint.Style.STROKE
+        buttonPaint.strokeWidth = if (selected) 4f else 2f
+        canvas.drawRoundRect(RectF(x, y, x + width, y + height), 16f, 16f, buttonPaint)
+        buttonPaint.style = Paint.Style.FILL
+        buttonPaint.strokeWidth = 1f
+
+        textPaint.textSize = 22f
+        textPaint.color = Color.WHITE
+        val textWidth = textPaint.measureText(label)
+        canvas.drawText(label, x + (width - textWidth) / 2, y + height / 2 + 8f, textPaint)
+    }
+
+    private fun drawScrim(canvas: Canvas) {
+        paint.color = Color.argb(217, 10, 22, 40)
+        paint.style = Paint.Style.FILL
+        canvas.drawRect(0f, 0f, screenWidth.toFloat(), screenHeight.toFloat(), paint)
+    }
+
+    private fun drawGameOver(canvas: Canvas) {
+        paint.color = Color.parseColor("#0A1628")
+        canvas.drawRect(0f, 0f, screenWidth.toFloat(), screenHeight.toFloat(), paint)
+
+        val centerX = screenWidth / 2f
+        val centerY = screenHeight / 2f
+
+        textPaint.textSize = 72f
+        textPaint.color = Color.parseColor("#FF6B6B")
+        val title = "GAME OVER"
+        val titleWidth = textPaint.measureText(title)
+        canvas.drawText(title, centerX - titleWidth / 2, safeTop + 200f, textPaint)
+
+        textPaint.textSize = 40f
+        textPaint.color = Color.parseColor("#FFD166")
+        val scoreText = player.score.toString()
+        val scoreWidth = textPaint.measureText(scoreText)
+        canvas.drawText(scoreText, centerX - scoreWidth / 2, centerY - 60f, textPaint)
+
+        textPaint.textSize = 32f
+        textPaint.color = Color.parseColor("#1AA3A3")
+        val tierText = "Tier Reached: ${player.tier}"
+        val tierWidth = textPaint.measureText(tierText)
+        canvas.drawText(tierText, centerX - tierWidth / 2, centerY - 10f, textPaint)
+
+        textPaint.textSize = 22f
+        textPaint.color = Color.parseColor("#FFD166")
+        val hsText = "High Score: $highScore"
+        val hsWidth = textPaint.measureText(hsText)
+        canvas.drawText(hsText, centerX - hsWidth / 2, centerY + 40f, textPaint)
+
+        val btnWidth = 280f
+        val btnHeight = 80f
+        val btnGap = 40f
+        val startX = centerX - btnWidth - btnGap / 2
+        val btnY = centerY + 120f
+
+        drawButton(canvas, startX, btnY, btnWidth, btnHeight, "RETRY", Color.parseColor("#FF6B6B"), gameOverSelection == 0)
+        drawButton(canvas, startX + btnWidth + btnGap, btnY, btnWidth, btnHeight, "MENU", Color.parseColor("#1AA3A3"), gameOverSelection == 1)
+
+        val pulse = ((sin(System.currentTimeMillis() / 500.0) + 1) / 2).toFloat()
+        textPaint.textSize = 18f
+        textPaint.color = Color.argb((128 + 127 * pulse).toInt(), 176, 190, 197)
+        val hintText = "Tap anywhere to continue"
+        val hintWidth = textPaint.measureText(hintText)
+        canvas.drawText(hintText, centerX - hintWidth / 2, centerY + 280f, textPaint)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val x = event.x
+        val y = event.y
+
+        when (gameState) {
+            GameState.BOOT -> {}
+            GameState.MENU -> handleMenuTouch(event)
+            GameState.PLAYING -> handleGameplayTouch(event)
+            GameState.PAUSED -> handlePauseTouch(event)
+            GameState.SETTINGS -> handleSettingsTouch(event)
+            GameState.GAME_OVER -> handleGameOverTouch(event)
+        }
+        return true
+    }
+
+    private fun handleMenuTouch(event: MotionEvent) {
+        if (event.action == MotionEvent.ACTION_DOWN) {
+            val centerX = screenWidth / 2f
+            val centerY = safeTop + 180f + safeHeight / 2f
+            val btnWidth = 280f
+            val btnHeight = 80f
+            val btnSpacing = 16f
+            val startY = centerY - 40f
+
+            for (i in 0..2) {
+                val btnX = centerX - btnWidth / 2
+                val btnY = startY + i * (btnHeight + btnSpacing)
+                if (x in btnX..btnX+btnWidth && y in btnY..btnY+btnHeight) {
+                    menuSelection = i
+                    onMenuSelect(i)
+                    return
+                }
             }
-        } catch (e: Exception) {
-            // Ignore vibration errors
         }
     }
-    
-    enum class VibrationPattern { EAT_TIERUP, DEATH }
-    
-    fun updateScreenDimensions(width: Float, height: Float, safeArea: Rect) {
-        screenWidth = width
-        screenHeight = height
-        safeLeft = safeArea.left
-        safeTop = safeArea.top
-        safeRight = width - safeArea.right
-        safeBottom = height - safeArea.bottom
-        joystickRadius = 120f * (width / 2800f) // Scale from design dp
-        
-        // Pause button top-right
-        val btnSize = 96f * (width / 2800f)
-        pauseButtonRect = Rect(safeRight - btnSize - 16f, safeTop + 16f, safeRight - 16f, safeTop + 16f + btnSize)
+
+    private fun onMenuSelect(index: Int) {
+        when (index) {
+            0 -> { gameState = GameState.PLAYING; initializeGame(); lastFrameTime = System.nanoTime() }
+            1 -> { gameState = GameState.SETTINGS; settingsSelection = 0 }
+            2 -> {} // High score view only
+        }
     }
-    
-    fun update(deltaTime: Float) {
-        if (mode != GameMode.PLAYING) return
-        
-        survivalTime += deltaTime
-        
-        // Update hunger
-        hunger -= deltaTime * (100f / 30f)
-        if (hunger < 0f) hunger = 0f
-        if (hunger <= 0f) {
-            health = max(0, health - (deltaTime * 1).toInt())
-            if (health <= 0) {
-                gameOver()
+
+    private fun handleGameplayTouch(event: MotionEvent) {
+        val hudPauseBtn = hud.pauseButtonBounds
+        if (event.action == MotionEvent.ACTION_DOWN && x in hudPauseBtn.left..hudPauseBtn.right && y in hudPauseBtn.top..hudPauseBtn.bottom) {
+            gameState = GameState.PAUSED
+            pauseSelection = 0
+            return
+        }
+
+        if (tapToMoveEnabled && event.action == MotionEvent.ACTION_DOWN && x < joystickZoneRight) {
+            tapToMoveTarget = PointF(x + camera.x, y + camera.y)
+            return
+        }
+
+        if (joystickEnabled && !gamepadConnected && !tapToMoveEnabled) {
+            virtualJoystick.onTouchEvent(event, camera.x, camera.y)
+        }
+    }
+
+    private fun handlePauseTouch(event: MotionEvent) {
+        if (event.action == MotionEvent.ACTION_DOWN) {
+            val modalWidth = min(1200f, safeWidth * 0.9f)
+            val modalHeight = min(900f, safeHeight * 0.7f)
+            val modalX = (screenWidth - modalWidth) / 2f
+            val modalY = (screenHeight - modalHeight) / 2f
+
+            val btnWidth = 480f
+            val btnHeight = 80f
+            val btnSpacing = 16f
+            val startY = modalY + 160f
+
+            for (i in 0..4) {
+                val btnX = modalX + (modalWidth - btnWidth) / 2
+                val btnY = startY + i * (btnHeight + btnSpacing)
+                if (x in btnX..btnX+btnWidth && y in btnY..btnY+btnHeight) {
+                    pauseSelection = i
+                    onPauseSelect(i)
+                    return
+                }
+            }
+        }
+    }
+
+    private fun onPauseSelect(index: Int) {
+        when (index) {
+            0 -> gameState = GameState.PLAYING
+            1 -> { gameState = GameState.PLAYING; initializeGame(); lastFrameTime = System.nanoTime() }
+            2 -> { gameState = GameState.SETTINGS; settingsSelection = 0 }
+            3 -> gameState = GameState.MENU
+            4 -> { /* Sound toggle - placeholder */ }
+        }
+    }
+
+    private fun handleSettingsTouch(event: MotionEvent) {
+        if (event.action == MotionEvent.ACTION_DOWN) {
+            val modalWidth = min(1200f, safeWidth * 0.9f)
+            val modalHeight = min(900f, safeHeight * 0.7f)
+            val modalX = (screenWidth - modalWidth) / 2f
+            val modalY = (screenHeight - modalHeight) / 2f
+
+            var y = modalY + 190f
+            val leftX = modalX + 60f
+            val rightX = modalX + modalWidth - 60f
+
+            for (i in 0..2) {
+                val switchX = rightX - 64f
+                val switchY = y
+                if (x in switchX..switchX+64f && y in switchY..switchY+36f) {
+                    settingsSelection = i
+                    onSettingsToggle(i)
+                    return
+                }
+                y += 70f
+            }
+            y += 90f
+
+            for (i in 3..4) {
+                if (x in leftX..rightX && y in y..y+60f) {
+                    settingsSelection = i
+                    onSettingsSlider(i, x, leftX, rightX)
+                    return
+                }
+                y += 70f
+            }
+            y += 90f
+
+            if (x in leftX..rightX && y in y..y+60f) {
+                settingsSelection = 5
+                onSettingsResetHighScore()
                 return
             }
-        }
-        
-        // Update player
-        updatePlayer(deltaTime)
-        
-        // Update camera
-        updateCamera(deltaTime)
-        
-        // Update entities
-        updateEntities(deltaTime)
-        
-        // Spawn new entities
-        spawnTimer += deltaTime
-        if (spawnTimer >= nextSpawnTime && entities.count { !it.isPlayer && !it.isHazard } < maxActiveEntities) {
-            spawnEntity()
-            spawnTimer = 0f
-            nextSpawnTime = 0.8f + random.nextFloat() * 0.7f
-        }
-        
-        // Check tier up
-        checkTierUp()
-        
-        // Update parallax
-        updateParallax(deltaTime)
-        
-        // Update invincibility
-        playerEntity?.let { it.invincibilityTimer = max(0f, it.invincibilityTimer - deltaTime) }
-        
-        // Update tap indicator
-        if (tapIndicatorTimer > 0f) tapIndicatorTimer -= deltaTime
-    }
-    
-    fun updatePlayer(deltaTime: Float) {
-        val player = playerEntity ?: return
-        val moveVec = getMoveVector()
-        
-        if (moveVec.length() > 0.01f) {
-            val targetAngle = moveVec.angle()
-            val turnRate = tierData[tier - 1].turnRate
-            val angleDiff = normalizeAngle(targetAngle - player.rotation)
-            val maxTurn = turnRate * deltaTime
-            player.rotation += max(-maxTurn, min(maxTurn, angleDiff))
-            
-            val speed = tierData[tier - 1].speed
-            player.velocity = Vec2(cos(player.rotation), sin(player.rotation)) * speed
-        } else {
-            player.velocity = Vec2(0f, 0f)
-        }
-        
-        // Apply knockback
-        if (player.knockbackVelocity.length() > 0f) {
-            player.velocity += player.knockbackVelocity
-            player.knockbackVelocity *= 0.9f
-            if (player.knockbackVelocity.length() < 10f) player.knockbackVelocity = Vec2(0f, 0f)
-        }
-        
-        // Move player
-        player.position += player.velocity * deltaTime
-        
-        // Clamp to world bounds with margin
-        val margin = tierData[tier - 1].size
-        player.position = Vec2(
-            max(margin, min(worldWidth - margin, player.position.x)),
-            max(margin, min(worldHeight - margin, player.position.y))
-        )
-    }
-    
-    fun normalizeAngle(angle: Float): Float {
-        var a = angle
-        while (a > 3.14159f) a -= 6.28318f
-        while (a < -3.14159f) a += 6.28318f
-        return a
-    }
-    
-    fun updateCamera(deltaTime: Float) {
-        val player = playerEntity ?: return
-        val targetPos = player.position
-        cameraPosition = cameraPosition.lerp(targetPos, cameraSmoothing)
-        
-        // Clamp camera to world bounds (half screen)
-        val halfW = screenWidth / 2f
-        val halfH = screenHeight / 2f
-        cameraPosition = Vec2(
-            max(halfW, min(worldWidth - halfW, cameraPosition.x)),
-            max(halfH, min(worldHeight - halfH, cameraPosition.y))
-        )
-    }
-    
-    fun updateParallax(deltaTime: Float) {
-        val player = playerEntity ?: return
-        for (i in 0..2) {
-            parallaxOffsets[i] += player.velocity.x * parallaxSpeeds[i] * deltaTime * 0.01f
-        }
-    }
-    
-    fun updateEntities(deltaTime: Float) {
-        val player = playerEntity
-        val toRemove = mutableListOf<Entity>()
-        
-        for (entity in entities) {
-            if (!entity.alive) {
-                toRemove.add(entity)
-                continue
-            }
-            
-            if (entity.isPlayer) continue
-            
-            // Update despawn timer
-            entity.despawnTimer += deltaTime
-            if (entity.despawnTimer > 20f) {
-                entity.alive = false
-                continue
-            }
-            
-            // Check distance from player (despawn if 2 screen widths away)
-            val maxDist = screenWidth * 2f
-            if (player != null && entity.position.distanceTo(player.position) > maxDist) {
-                entity.alive = false
-                continue
-            }
-            
-            // Update AI
-            updateEntityAI(entity, deltaTime, player)
-            
-            // Apply velocity
-            entity.position += entity.velocity * deltaTime
-            
-            // Update invincibility
-            if (entity.invincibilityTimer > 0f) entity.invincibilityTimer -= deltaTime
-            
-            // Apply knockback
-            if (entity.knockbackVelocity.length() > 0f) {
-                entity.velocity += entity.knockbackVelocity
-                entity.knockbackVelocity *= 0.9f
-                if (entity.knockbackVelocity.length() < 10f) entity.knockbackVelocity = Vec2(0f, 0f)
-            }
-            
-            // Update hazard specific
-            if (entity.isHazard) {
-                updateHazard(entity, deltaTime)
-            }
-        }
-        
-        entities.removeAll(toRemove)
-    }
-    
-    fun updateEntityAI(entity: Entity, deltaTime: Float, player: Entity?) {
-        val speciesInfo = entity.species?.let { s -> speciesData.find { it.species == s } }
-        if (speciesInfo == null) return
-        
-        when (speciesInfo.behavior) {
-            FishBehavior.WANDER -> updateWanderAI(entity, deltaTime)
-            FishBehavior.FLEE -> updateFleeAI(entity, deltaTime, player)
-            FishBehavior.CHASE -> updateChaseAI(entity, deltaTime, player)
-            FishBehavior.AMBUSH -> updateAmbushAI(entity, deltaTime, player)
-            FishBehavior.PATROL -> updatePatrolAI(entity, deltaTime)
-        }
-    }
-    
-    fun updateWanderAI(entity: Entity, deltaTime: Float) {
-        if (entity.targetPosition == null || entity.position.distanceTo(entity.targetPosition!!) < 50f || random.nextFloat() < 0.01f) {
-            val angle = random.nextFloat() * 6.28318f
-            val dist = 200f + random.nextFloat() * 300f
-            entity.targetPosition = entity.position + Vec2(cos(angle), sin(angle)) * dist
-        }
-        moveTowardsTarget(entity, deltaTime, 1f)
-    }
-    
-    fun updateFleeAI(entity: Entity, deltaTime: Float, player: Entity?) {
-        player?.let { p ->
-            val dist = entity.position.distanceTo(p.position)
-            if (dist < 300f) {
-                val fleeDir = (entity.position - p.position).normalized()
-                entity.targetPosition = entity.position + fleeDir * 400f
-            } else if (entity.targetPosition == null || entity.position.distanceTo(entity.targetPosition!!) < 50f) {
-                val angle = random.nextFloat() * 6.28318f
-                val dist2 = 200f + random.nextFloat() * 300f
-                entity.targetPosition = entity.position + Vec2(cos(angle), sin(angle)) * dist2
-            }
-        }
-        moveTowardsTarget(entity, deltaTime, 1.2f)
-    }
-    
-    fun updateChaseAI(entity: Entity, deltaTime: Float, player: Entity?) {
-        player?.let { p ->
-            val playerTd = tierData[p.tier - 1]
-            val entityTd = tierData[entity.tier - 1]
-            if (entity.tier < p.tier) {
-                entity.targetPosition = p.position
-                moveTowardsTarget(entity, deltaTime, 1.5f)
-            } else {
-                // Wander if not smaller
-                if (entity.targetPosition == null || entity.position.distanceTo(entity.targetPosition!!) < 50f) {
-                    val angle = random.nextFloat() * 6.28318f
-                    val dist = 200f + random.nextFloat() * 300f
-                    entity.targetPosition = entity.position + Vec2(cos(angle), sin(angle)) * dist
-                }
-                moveTowardsTarget(entity, deltaTime, 1f)
+            y += 100f
+
+            val closeBtnX = modalX + (modalWidth - 200f) / 2
+            val closeBtnY = y
+            if (x in closeBtnX..closeBtnX+200f && y in closeBtnY..closeBtnY+60f) {
+                settingsSelection = 6
+                gameState = GameState.PAUSED
+                pauseSelection = 2
             }
         }
     }
-    
-    fun updateAmbushAI(entity: Entity, deltaTime: Float, player: Entity?) {
-        when (entity.state) {
-            "idle" -> {
-                player?.let { p ->
-                    val dist = entity.position.distanceTo(p.position)
-                    if (dist < 400f && entity.tier < p.tier) {
-                        entity.state = "charging"
-                        entity.targetPosition = p.position
-                    } else if (entity.targetPosition == null || entity.position.distanceTo(entity.targetPosition!!) < 50f) {
-                        val angle = random.nextFloat() * 6.28318f
-                        val dist2 = 200f + random.nextFloat() * 300f
-                        entity.targetPosition = entity.position + Vec2(cos(angle), sin(angle)) * dist2
-                    }
-                }
-                moveTowardsTarget(entity, deltaTime, 1f)
-            }
-            "charging" -> {
-                player?.let { p ->
-                    entity.targetPosition = p.position
-                    moveTowardsTarget(entity, deltaTime, 2.5f)
-                    if (entity.position.distanceTo(p.position) < 50f) {
-                        entity.state = "idle"
-                    }
-                }
-            }
+
+    private fun onSettingsToggle(index: Int) {
+        when (index) {
+            0 -> setJoystickEnabled(!joystickEnabled)
+            1 -> setTapToMoveEnabled(!tapToMoveEnabled)
+            2 -> setHapticsEnabled(!hapticsEnabled)
         }
     }
-    
-    fun updatePatrolAI(entity: Entity, deltaTime: Float) {
-        if (entity.patrolPoints.isEmpty()) {
-            // Generate patrol points
-            val points = mutableListOf<Vec2>()
-            for (i in 0..3) {
-                points.add(Vec2(
-                    random.nextFloat() * worldWidth,
-                    random.nextFloat() * worldHeight
-                ))
-            }
-            entity.patrolPoints = points
-            entity.patrolIndex = 0
-        }
-        
-        val target = entity.patrolPoints[entity.patrolIndex]
-        if (entity.position.distanceTo(target) < 50f) {
-            entity.patrolIndex = (entity.patrolIndex + 1) % entity.patrolPoints.size
-        }
-        entity.targetPosition = entity.patrolPoints[entity.patrolIndex]
-        moveTowardsTarget(entity, deltaTime, 1f)
-    }
-    
-    fun moveTowardsTarget(entity: Entity, deltaTime: Float, speedMult: Float) {
-        entity.targetPosition?.let { target ->
-            val dir = (target - entity.position).normalized()
-            val targetAngle = dir.angle()
-            val turnRate = tierData[entity.tier - 1].turnRate
-            val angleDiff = normalizeAngle(targetAngle - entity.rotation)
-            val maxTurn = turnRate * deltaTime
-            entity.rotation += max(-maxTurn, min(maxTurn, angleDiff))
-            
-            val speed = tierData[entity.tier - 1].speed * speedMult
-            entity.velocity = Vec2(cos(entity.rotation), sin(entity.rotation)) * speed
+
+    private fun onSettingsSlider(index: Int, touchX: Float, leftX: Float, rightX: Float) {
+        val value = (touchX - leftX) / (rightX - leftX).coerceIn(0f, 1f)
+        when (index) {
+            3 -> setMusicVolume(value)
+            4 -> setSfxVolume(value)
         }
     }
-    
-    fun updateHazard(entity: Entity, deltaTime: Float) {
-        when (entity.hazardType) {
-            HazardType.HOOK -> {
-                if (entity.warningTimer > 0f) {
-                    entity.warningTimer -= deltaTime
-                    if (entity.warningTimer <= 0f) {
-                        // Hook drops
-                        entity.state = "dropping"
-                    }
-                } else if (entity.state == "dropping") {
-                    entity.despawnTimer += deltaTime
-                    if (entity.despawnTimer > 2f) entity.alive = false
-                }
-            }
-            HazardType.JELLYFISH -> {
-                // Slow drift
-                entity.velocity *= 0.98f
-                if (entity.velocity.length() < 5f) {
-                    val angle = random.nextFloat() * 6.28318f
-                    entity.velocity = Vec2(cos(angle), sin(angle)) * 20f
-                }
-            }
-        }
-    }
-    
-    fun spawnEntity() {
-        // Weighted by player tier
-        val validSpecies = speciesData.filter { tier >= it.minTier && tier <= it.maxTier }
-        if (validSpecies.isEmpty()) return
-        
-        val weights = validSpecies.map { (tier - it.minTier + 1).toFloat() }
-        val totalWeight = weights.sum()
-        var r = random.nextFloat() * totalWeight
-        var selectedSpecies = validSpecies[0]
-        for (i in validSpecies.indices) {
-            r -= weights[i]
-            if (r <= 0f) {
-                selectedSpecies = validSpecies[i]
-                break
-            }
-        }
-        
-        // Spawn at random edge ±45°
-        val edge = random.nextInt(4)
-        val margin = 100f
-        var spawnPos: Vec2
-        var spawnAngle: Float
-        
-        when (edge) {
-            0 -> { // Left
-                spawnPos = Vec2(-margin, random.nextFloat() * worldHeight)
-                spawnAngle = (random.nextFloat() - 0.5f) * 1.57f // ±45°
-            }
-            1 -> { // Right
-                spawnPos = Vec2(worldWidth + margin, random.nextFloat() * worldHeight)
-                spawnAngle = 3.14159f + (random.nextFloat() - 0.5f) * 1.57f
-            }
-            2 -> { // Top
-                spawnPos = Vec2(random.nextFloat() * worldWidth, -margin)
-                spawnAngle = 1.57f + (random.nextFloat() - 0.5f) * 1.57f
-            }
-            else -> { // Bottom
-                spawnPos = Vec2(random.nextFloat() * worldWidth, worldHeight + margin)
-                spawnAngle = -1.57f + (random.nextFloat() - 0.5f) * 1.57f
-            }
-        }
-        
-        val sizeVariant = random.nextInt(3)
-        val size = selectedSpecies.baseSize * (1f + sizeVariant * 0.3f)
-        val entityTier = max(1, min(12, selectedSpecies.minTier + random.nextInt(selectedSpecies.maxTier - selectedSpecies.minTier + 1)))
-        
-        val entity = Entity(
-            id = nextEntityId++,
-            position = spawnPos,
-            velocity = Vec2(cos(spawnAngle), sin(spawnAngle)) * tierData[entityTier - 1].speed,
-            rotation = spawnAngle,
-            tier = entityTier,
-            species = selectedSpecies.species,
-            isPlayer = false,
-            isHazard = false,
-            hazardType = null,
-            health = 1,
-            maxHealth = 1
-        )
-        entities.add(entity)
-        
-        // Occasionally spawn hazard
-        if (random.nextFloat() < 0.05f) {
-            spawnHazard()
-        }
-    }
-    
-    fun spawnHazard() {
-        val hazardType = if (random.nextBoolean()) HazardType.HOOK else HazardType.JELLYFISH
-        val edge = random.nextInt(4)
-        val margin = 100f
-        var spawnPos: Vec2
-        
-        when (edge) {
-            0 -> spawnPos = Vec2(-margin, random.nextFloat() * worldHeight)
-            1 -> spawnPos = Vec2(worldWidth + margin, random.nextFloat() * worldHeight)
-            2 -> spawnPos = Vec2(random.nextFloat() * worldWidth, -margin)
-            else -> spawnPos = Vec2(random.nextFloat() * worldWidth, worldHeight + margin)
-        }
-        
-        if (hazardType == HazardType.HOOK) {
-            // Hook spawns above player
-            playerEntity?.let { p ->
-                spawnPos = Vec2(p.position.x + (random.nextFloat() - 0.5f) * 500f, -200f)
-            }
-            val entity = Entity(
-                id = nextEntityId++,
-                position = spawnPos,
-                velocity = Vec2(0f, 0f),
-                rotation = -1.57f,
-                tier = 1,
-                species = null,
-                isPlayer = false,
-                isHazard = true,
-                hazardType = HazardType.HOOK,
-                health = 1,
-                maxHealth = 1,
-                warningTimer = 3f,
-                state = "warning"
-            )
-            entities.add(entity)
-        } else {
-            val entity = Entity(
-                id = nextEntityId++,
-                position = spawnPos,
-                velocity = Vec2(0f, 0f),
-                rotation = random.nextFloat() * 6.28318f,
-                tier = 1,
-                species = null,
-                isPlayer = false,
-                isHazard = true,
-                hazardType = HazardType.JELLYFISH,
-                health = 1,
-                maxHealth = 1
-            )
-            entities.add(entity)
-        }
-    }
-    
-    fun checkCollisions() {
-        val player = playerEntity ?: return
-        if (player.invincibilityTimer > 0f) return
-        
-        for (entity in entities) {
-            if (!entity.alive || entity.isPlayer || entity.id == player.id) continue
-            
-            val playerRadius = tierData[player.tier - 1].size / 2f
-            var entityRadius: Float
-            if (entity.isHazard) {
-                entityRadius = if (entity.hazardType == HazardType.HOOK) 48f else 32f
-            } else {
-                val speciesInfo = entity.species?.let { s -> speciesData.find { it.species == s } }
-                entityRadius = speciesInfo?.baseSize?.times(1f + (entity.tier % 3) * 0.3f) ?: 24f
-                entityRadius /= 2f
-            }
-            
-            if (player.position.distanceTo(entity.position) < playerRadius + entityRadius) {
-                handleCollision(player, entity)
-            }
-        }
-    }
-    
-    fun handleCollision(player: Entity, entity: Entity) {
-        if (entity.isHazard) {
-            when (entity.hazardType) {
-                HazardType.HOOK -> {
-                    if (entity.state == "dropping") {
-                        // Instant death
-                        player.health = 0
-                        gameOver()
-                    }
-                }
-                HazardType.JELLYFISH -> {
-                    player.health = max(0, player.health - 1)
-                    player.invincibilityTimer = 0.5f
-                    health = player.health
-                    val knockbackDir = (player.position - entity.position).normalized()
-                    player.knockbackVelocity = knockbackDir * 200f
-                    vibrate(VibrationPattern.EAT_TIERUP)
-                    if (player.health <= 0) gameOver()
-                }
-            }
-        } else {
-            // Fish collision
-            val entityTier = entity.tier
-            if (entityTier < player.tier) {
-                // Eat
-                eatFish(entity)
-            } else if (entityTier > player.tier) {
-                // Hurt
-                player.health = max(0, player.health - 1)
-                player.invincibilityTimer = 0.5f
-                health = player.health
-                val knockbackDir = (player.position - entity.position).normalized()
-                player.knockbackVelocity = knockbackDir * 200f
-                vibrate(VibrationPattern.EAT_TIERUP)
-                if (player.health <= 0) gameOver()
-            }
-            // Same tier: bounce off (handled by physics)
-        }
-    }
-    
-    fun eatFish(entity: Entity) {
-        entity.alive = false
-        fishEaten++
-        
-        val speciesInfo = entity.species?.let { s -> speciesData.find { it.species == s } }
-        val baseScore = speciesInfo?.baseScore ?: 10
-        val preyTier = entity.tier
-        val scoreGain = (baseScore * (playerEntity?.tier ?: 1) / max(1, preyTier)).toInt()
-        score += scoreGain
-        
-        hunger = min(100f, hunger + 15f)
-        
-        vibrate(VibrationPattern.EAT_TIERUP)
-    }
-    
-    fun checkTierUp() {
-        val player = playerEntity ?: return
-        val scoreThresholds = intArrayOf(0, 100, 300, 600, 1000, 1500, 2200, 3000, 4000, 5500, 7500, 10000)
-        while (tier < 12 && score >= scoreThresholds[tier]) {
-            tier++
-            player.tier = tier
-            vibrate(VibrationPattern.EAT_TIERUP)
-        }
-    }
-    
-    fun gameOver() {
-        mode = GameMode.GAME_OVER
+
+    private fun onSettingsResetHighScore() {
+        highScore = 0
         saveHighScore()
-        vibrate(VibrationPattern.DEATH)
     }
-    
-    fun worldToScreen(worldPos: Vec2): Vec2 {
-        return Vec2(
-            worldPos.x - cameraPosition.x + screenWidth / 2f,
-            worldPos.y - cameraPosition.y + screenHeight / 2f
-        )
-    }
-    
-    fun screenToWorld(screenPos: Vec2): Vec2 {
-        return Vec2(
-            screenPos.x + cameraPosition.x - screenWidth / 2f,
-            screenPos.y + cameraPosition.y - screenHeight / 2f
-        )
-    }
-}
 
-@Composable
-fun GameScreen() {
-    val context = LocalContext.current
-    val density = LocalDensity.current
-    val view = LocalView.current
-    val scope = rememberCoroutineScope()
-    
-    val engine = remember { GameEngine.getInstance(context) }
-    val gameMode by remember { mutableStateOf(GameMode.MENU) }
-    val showSettings by remember { mutableStateOf(false) }
-    val showPause by remember { mutableStateOf(false) }
-    val showGameOver by remember { mutableStateOf(false) }
-    val showNewHighScore by remember { mutableStateOf(false) }
-    val gameOverCountdown by remember { mutableStateOf(5f) }
-    
-    // Sync engine mode with UI state
-    LaunchedEffect(engine.mode) {
-        gameMode = engine.mode
-    }
-    
-    // Game loop
-    LaunchedEffect(Unit) {
-        var lastTime = System.nanoTime()
-        while (true) {
-            val now = System.nanoTime()
-            val deltaTime = min((now - lastTime) / 1_000_000_000f, 0.05f) // Cap at 50ms
-            lastTime = now
-            
-            if (engine.mode == GameMode.PLAYING) {
-                engine.update(deltaTime)
-                engine.checkCollisions()
-            }
-            
-            // Update UI state from engine
-            gameMode = engine.mode
-            
-            if (engine.mode == GameMode.GAME_OVER && !showGameOver) {
-                showGameOver = true
-                gameOverCountdown = 5f
-            }
-            
-            if (showGameOver && gameOverCountdown > 0f) {
-                gameOverCountdown -= deltaTime
-                if (gameOverCountdown <= 0f) {
-                    engine.goToMenu()
-                    showGameOver = false
-                }
-            }
-            
-            // Check for new high score
-            if (engine.mode == GameMode.GAME_OVER && engine.score > engine.highScore && !showNewHighScore) {
-                showNewHighScore = true
-            }
-            
-            delay(8) // ~120 FPS target
-        }
-    }
-    
-    // Update screen dimensions
-    LaunchedEffect(view) {
-        view.doOnPreDraw {
-            val width = view.width.toFloat()
-            val height = view.height.toFloat()
-            if (width > 0 && height > 0) {
-                val safeArea = Rect(0f, 0f, width, height)
-                // Try to get actual safe area
-                try {
-                    val insets = ViewCompat.getRootWindowInsets(view)
-                    if (insets != null) {
-                        safeArea.left = insets.getInsets(WindowInsetsCompat.Type.systemBars()).left.toFloat()
-                        safeArea.top = insets.getInsets(WindowInsetsCompat.Type.systemBars()).top.toFloat()
-                        safeArea.right = width - insets.getInsets(WindowInsetsCompat.Type.systemBars()).right.toFloat()
-                        safeArea.bottom = height - insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom.toFloat()
-                    }
-                } catch (e: Exception) {}
-                engine.updateScreenDimensions(width, height, safeArea)
-            }
-        }
-    }
-    
-    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0A1628))) {
-        // Game Canvas
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawBackground(engine)
-            if (engine.mode == GameMode.PLAYING || engine.mode == GameMode.PAUSED) {
-                drawEntities(engine)
-                drawHUD(engine)
-                drawVirtualJoystick(engine)
-            }
-        }
-        
-        // Touch handling for virtual joystick and tap-to-move
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInteropFilter { event ->
-                    handleTouchEvent(engine, event, density)
-                    true
-                }
-        )
-        
-        // Overlays
-        when (gameMode) {
-            GameMode.MENU -> MainMenuOverlay(engine, onStart = { engine.startNewGame() })
-            GameMode.SETTINGS -> SettingsOverlay(engine, onClose = { engine.closeSettings() })
-            GameMode.PAUSED -> PauseOverlay(engine, onResume = { engine.resume() }, onRestart = { engine.restart() }, onSettings = { engine.openSettings() }, onMenu = { engine.goToMenu() })
-            GameMode.GAME_OVER -> GameOverOverlay(engine, onPlayAgain = { engine.restart(); showGameOver = false; showNewHighScore = false }, onMenu = { engine.goToMenu(); showGameOver = false; showNewHighScore = false }, showNewHighScore = showNewHighScore)
-        }
-    }
-}
+    private fun handleGameOverTouch(event: MotionEvent) {
+        if (event.action == MotionEvent.ACTION_DOWN) {
+            val centerX = screenWidth / 2f
+            val centerY = screenHeight / 2f
+            val btnWidth = 280f
+            val btnHeight = 80f
+            val btnGap = 40f
+            val startX = centerX - btnWidth - btnGap / 2
+            val btnY = centerY + 120f
 
-fun handleTouchEvent(engine: GameEngine, event: MotionEvent, density: androidx.compose.ui.platform.LocalDensity): Boolean {
-    val action = event.actionMasked
-    val pointerIndex = event.actionIndex
-    val pointerId = event.getPointerId(pointerIndex)
-    val x = event.getX(pointerIndex)
-    val y = event.getY(pointerIndex)
-    
-    val leftThird = engine.screenWidth / 3f
-    
-    when (action) {
-        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-            if (engine.joystickMode == JoystickMode.VIRTUAL && x < leftThird && engine.mode == GameMode.PLAYING) {
-                engine.joystickActive = true
-                engine.joystickBasePos = Vec2(x, y)
-                engine.joystickStickPos = Vec2(x, y)
-                engine.joystickVisible = true
-                engine.joystickFadeAlpha = 1f
+            if (x in startX..startX+btnWidth && y in btnY..btnY+btnHeight) {
+                gameOverSelection = 0
+                gameState = GameState.PLAYING
+                initializeGame()
+                lastFrameTime = System.nanoTime()
+            } else if (x in startX+btnWidth+btnGap..startX+btnWidth*2+btnGap && y in btnY..btnY+btnHeight) {
+                gameOverSelection = 1
+                gameState = GameState.MENU
+            } else {
+                gameState = GameState.PLAYING
+                initializeGame()
+                lastFrameTime = System.nanoTime()
+            }
+        }
+    }
+
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if ((event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK && event.action == MotionEvent.ACTION_MOVE) {
+            gamepadLeftStickX = event.getAxisValue(MotionEvent.AXIS_X)
+            gamepadLeftStickY = event.getAxisValue(MotionEvent.AXIS_Y)
+            return true
+        }
+        return false
+    }
+
+    private var gamepadLeftStickX = 0f
+    private var gamepadLeftStickY = 0f
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                navigateMenu(keyCode == KeyEvent.KEYCODE_DPAD_UP)
                 return true
-            } else if (engine.joystickMode == JoystickMode.TAP_TO_MOVE && engine.mode == GameMode.PLAYING) {
-                val worldPos = engine.screenToWorld(Vec2(x, y))
-                engine.tapToMoveTarget = worldPos
-                engine.tapIndicatorTimer = 0.3f
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                adjustSlider(keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)
+                return true
+            }
+            KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DPAD_CENTER -> {
+                activateSelection()
+                return true
+            }
+            KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
+                onBackPressed()
+                return true
+            }
+            KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_MENU -> {
+                if (gameState == GameState.PLAYING) { gameState = GameState.PAUSED; pauseSelection = 0 }
+                else if (gameState == GameState.PAUSED) { gameState = GameState.PLAYING }
                 return true
             }
         }
-        MotionEvent.ACTION_MOVE -> {
-            if (engine.joystickActive && engine.joystickMode == JoystickMode.VIRTUAL) {
-                val dx = x - engine.joystickBasePos.x
-                val dy = y - engine.joystickBasePos.y
-                val dist = sqrt(dx * dx + dy * dy)
-                if (dist > engine.joystickRadius) {
-                    val angle = atan2(dy, dx)
-                    engine.joystickStickPos = engine.joystickBasePos + Vec2(cos(angle), sin(angle)) * engine.joystickRadius
-                } else {
-                    engine.joystickStickPos = Vec2(x, y)
-                }
-                
-                val stickVec = engine.joystickStickPos - engine.joystickBasePos
-                val stickDist = stickVec.length()
-                if (stickDist > engine.joystickRadius * engine.joystickDeadZone) {
-                    engine.joystickVector = (stickVec / stickDist) * min(1f, stickDist / engine.joystickRadius)
-                } else {
-                    engine.joystickVector = Vec2(0f, 0f)
-                }
-                return true
-            }
+        return false
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean { return false }
+
+    private fun navigateMenu(up: Boolean) {
+        when (gameState) {
+            GameState.BOOT -> {}
+            GameState.MENU -> menuSelection = (menuSelection + (if (up) -1 else 1) + 3) % 3
+            GameState.PLAYING -> {}
+            GameState.PAUSED -> pauseSelection = (pauseSelection + (if (up) -1 else 1) + 5) % 5
+            GameState.SETTINGS -> settingsSelection = (settingsSelection + (if (up) -1 else 1) + 7) % 7
+            GameState.GAME_OVER -> gameOverSelection = (gameOverSelection + (if (up) -1 else 1) + 2) % 2
         }
-        MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
-            if (engine.joystickActive && engine.joystickMode == JoystickMode.VIRTUAL) {
-                engine.joystickActive = false
-                engine.joystickVector = Vec2(0f, 0f)
-                engine.joystickFadeAlpha = 0f
-                return true
+    }
+
+    private fun adjustSlider(increase: Boolean) {
+        if (gameState == GameState.SETTINGS) {
+            when (settingsSelection) {
+                3 -> setMusicVolume((musicVolume + (if (increase) 0.05f else -0.05f)).coerceIn(0f, 1f))
+                4 -> setSfxVolume((sfxVolume + (if (increase) 0.05f else -0.05f)).coerceIn(0f, 1f))
             }
         }
     }
-    return false
-}
 
-fun drawBackground(engine: GameEngine) {
-    val drawContext = drawContext
-    val canvas = drawContext.canvas
-    val size = drawContext.size
-    
-    // Deep ocean background
-    drawRect(Color(0xFF0A1628), size = size)
-    
-    // Parallax layers (simplified as colored bands)
-    for (i in 0..2) {
-        val alpha = when (i) { 0 -> 0.3f; 1 -> 0.5f; else -> 0.7f }
-        val color = when (i) {
-            0 -> Color(0xFF143C6E) // Mid Water
-            1 -> Color(0xFF1E88A8) // Shallow Teal
-            else -> Color(0xFF0A1628)
-        }
-        val offset = (engine.parallaxOffsets[i] % size.width).toFloat()
-        drawRect(color.copy(alpha = alpha), size = size, topLeft = androidx.compose.ui.geometry.Offset(offset - size.width, 0f))
-        drawRect(color.copy(alpha = alpha), size = size, topLeft = androidx.compose.ui.geometry.Offset(offset, 0f))
-        drawRect(color.copy(alpha = alpha), size = size, topLeft = androidx.compose.ui.geometry.Offset(offset + size.width, 0f))
-    }
-    
-    // World bounds indicator (subtle grid)
-    val gridColor = Color.White.copy(alpha = 0.02f)
-    val gridSpacing = 500f
-    val camX = engine.cameraPosition.x
-    val camY = engine.cameraPosition.y
-    val halfW = size.width / 2f
-    val halfH = size.height / 2f
-    
-    val startX = ((camX - halfW) / gridSpacing).floorToInt() * gridSpacing
-    val endX = ((camX + halfW) / gridSpacing).ceilToInt() * gridSpacing
-    val startY = ((camY - halfH) / gridSpacing).floorToInt() * gridSpacing
-    val endY = ((camY + halfH) / gridSpacing).ceilToInt() * gridSpacing
-    
-    for (gx in (startX..endX).step(gridSpacing.toInt())) {
-        val sx = gx - camX + halfW
-        drawRect(gridColor, size = androidx.compose.ui.unit.Size(1f, size.height), topLeft = androidx.compose.ui.geometry.Offset(sx, 0f))
-    }
-    for (gy in (startY..endY).step(gridSpacing.toInt())) {
-        val sy = gy - camY + halfH
-        drawRect(gridColor, size = androidx.compose.ui.unit.Size(size.width, 1f), topLeft = androidx.compose.ui.geometry.Offset(0f, sy))
-    }
-}
-
-fun drawEntities(engine: GameEngine) {
-    val player = engine.playerEntity ?: return
-    
-    // Sort entities by Y for proper layering
-    val sortedEntities = engine.entities.sortedBy { it.position.y }
-    
-    for (entity in sortedEntities) {
-        if (!entity.alive) continue
-        
-        val screenPos = engine.worldToScreen(entity.position)
-        val isPlayer = entity.isPlayer
-        
-        // Skip if off-screen (with margin)
-        val margin = 100f
-        if (screenPos.x < -margin || screenPos.x > engine.screenWidth + margin ||
-            screenPos.y < -margin || screenPos.y > engine.screenHeight + margin) continue
-        
-        val td = engine.tierData[entity.tier - 1]
-        val radius = td.size / 2f
-        
-        translate(screenPos.x, screenPos.y) {
-            rotate(entity.rotation) {
-                // Invincibility flash
-                val flashAlpha = if (entity.invincibilityTimer > 0f) {
-                    (entity.invincibilityTimer * 10f) % 1f
-                } else 0f
-                
-                val bodyColor = if (isPlayer) td.color else {
-                    entity.species?.let { s ->
-                        engine.speciesData.find { it.species == s }?.color ?: Color.White
-                    } ?: Color.White
+    private fun activateSelection() {
+        when (gameState) {
+            GameState.BOOT -> {}
+            GameState.MENU -> onMenuSelect(menuSelection)
+            GameState.PLAYING -> {}
+            GameState.PAUSED -> onPauseSelect(pauseSelection)
+            GameState.SETTINGS -> {
+                when (settingsSelection) {
+                    0, 1, 2 -> onSettingsToggle(settingsSelection)
+                    5 -> onSettingsResetHighScore()
+                    6 -> { gameState = GameState.PAUSED; pauseSelection = 2 }
                 }
-                
-                if (entity.isHazard) {
-                    drawHazard(entity, radius)
-                } else {
-                    // Fish body
-                    drawCircle(
-                        color = if (flashAlpha > 0.5f) Color.White else bodyColor,
-                        radius = radius
-                    )
-                    
-                    // Fish tail
-                    drawCircle(
-                        color = if (flashAlpha > 0.5f) Color.White else bodyColor.copy(alpha = 0.8f),
-                        radius = radius * 0.6f,
-                        center = androidx.compose.ui.geometry.Offset(-radius * 0.8f, 0f)
-                    )
-                    
-                    // Fish eye (for player)
-                    if (isPlayer) {
-                        drawCircle(
-                            color = Color.White,
-                            radius = radius * 0.15f,
-                            center = androidx.compose.ui.geometry.Offset(radius * 0.3f, -radius * 0.2f)
-                        )
-                        drawCircle(
-                            color = Color.Black,
-                            radius = radius * 0.07f,
-                            center = androidx.compose.ui.geometry.Offset(radius * 0.3f, -radius * 0.2f)
-                        )
-                    }
-                }
-                
-                // Tier indicator for AI fish
-                if (!isPlayer && !entity.isHazard) {
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.5f),
-                        radius = radius * 0.3f,
-                        center = androidx.compose.ui.geometry.Offset(0f, -radius * 0.8f)
-                    )
-                    // Could draw tier number here
-                }
+            }
+            GameState.GAME_OVER -> {
+                if (gameOverSelection == 0) { gameState = GameState.PLAYING; initializeGame(); lastFrameTime = System.nanoTime() }
+                else { gameState = GameState.MENU }
             }
         }
     }
-}
 
-fun drawHazard(entity: Entity, radius: Float) {
-    when (entity.hazardType) {
-        HazardType.HOOK -> {
-            val warning = entity.state == "warning"
-            val color = if (warning) Color(0xFFFF3333).copy(alpha = 0.4f) else Color(0xFF636E72)
-            // Hook line
-            drawRect(
-                color = color,
-                size = androidx.compose.ui.unit.Size(4f, radius * 10f),
-                topLeft = androidx.compose.ui.geometry.Offset(-2f, -radius * 5f)
-            )
-            // Hook curve
-            drawCircle(
-                color = color,
-                radius = radius * 0.5f,
-                center = androidx.compose.ui.geometry.Offset(0f, radius * 5f)
-            )
-        }
-        HazardType.JELLYFISH -> {
-            // Bell
-            drawCircle(
-                color = Color(0xFFA29BFE).copy(alpha = 0.7f),
-                radius = radius
-            )
-            // Tentacles
-            for (i in 0..3) {
-                val angle = (i * 1.57f) + (entity.despawnTimer * 2f % 1.57f)
-                val length = radius * 2f
-                // Simplified tentacle as line
-            }
+    private fun onBackPressed() {
+        when (gameState) {
+            GameState.BOOT -> {}
+            GameState.PLAYING -> { gameState = GameState.PAUSED; pauseSelection = 0 }
+            GameState.PAUSED -> gameState = GameState.PLAYING
+            GameState.SETTINGS -> { gameState = GameState.PAUSED; pauseSelection = 2 }
+            GameState.MENU -> activity.finish()
+            GameState.GAME_OVER -> gameState = GameState.MENU
         }
     }
-}
 
-fun drawHUD(engine: GameEngine) {
-    val safeLeft = engine.safeLeft
-    val safeTop = engine.safeTop
-    val safeRight = engine.safeRight
-    val safeBottom = engine.safeBottom
-    val screenWidth = engine.screenWidth
-    val screenHeight = engine.screenHeight
-    
-    translate(safeLeft, safeTop) {
-        // Top HUD Bar
-        val hudWidth = safeRight - safeLeft
-        val hudHeight = 120f * (screenWidth / 2800f)
-        
-        // Background
-        drawRoundRect(
-            color = Color(0xFF0A1628).copy(alpha = 0.6f),
-            size = androidx.compose.ui.unit.Size(hudWidth, hudHeight),
-            cornerRadius = androidx.compose.ui.graphics.drawscope.CornerRadius(16f * (screenWidth / 2800f))
-        )
-        
-        // Score (left)
-        val scoreText = "Score: ${engine.score}"
-        // Note: Text drawing in Canvas is limited, using simple drawRect for now
-        // In a real implementation, use DrawScope.drawText with TextMeasurer
-        
-        // Hunger Bar (center)
-        val barWidth = 300f * (screenWidth / 2800f)
-        val barHeight = 16f * (screenWidth / 2800f)
-        val barX = (hudWidth - barWidth) / 2f
-        val barY = (hudHeight - barHeight) / 2f
-        
-        // Hunger track
-        drawRoundRect(
-            color = Color(0xFF0A1628).copy(alpha = 0.6f),
-            size = androidx.compose.ui.unit.Size(barWidth, barHeight),
-            cornerRadius = androidx.compose.ui.graphics.drawscope.CornerRadius(barHeight / 2f),
-            topLeft = androidx.compose.ui.geometry.Offset(barX, barY)
-        )
-        
-        // Hunger fill
-        val hungerPct = engine.hunger / 100f
-        val fillColor = if (hungerPct > 0.25f) Color(0xFF4ECDC4) else Color(0xFFFF6B6B)
-        drawRoundRect(
-            color = fillColor,
-            size = androidx.compose.ui.unit.Size(barWidth * hungerPct, barHeight),
-            cornerRadius = androidx.compose.ui.graphics.drawscope.CornerRadius(barHeight / 2f),
-            topLeft = androidx.compose.ui.geometry.Offset(barX, barY)
-        )
-        
-        // Tier Icon (left of hunger bar)
-        val tierIconSize = 48f * (screenWidth / 2800f)
-        val tierIconX = barX - tierIconSize - 16f * (screenWidth / 2800f)
-        val tierIconY = (hudHeight - tierIconSize) / 2f
-        val td = engine.tierData[engine.tier - 1]
-        drawCircle(
-            color = td.color,
-            radius = tierIconSize / 2f,
-            center = androidx.compose.ui.geometry.Offset(tierIconX + tierIconSize / 2f, tierIconY + tierIconSize / 2f)
-        )
-        
-        // Pause Button (right)
-        val pauseBtnSize = 96f * (screenWidth / 2800f)
-        val pauseBtnX = hudWidth - pauseBtnSize - 16f * (screenWidth / 2800f)
-        val pauseBtnY = (hudHeight - pauseBtnSize) / 2f
-        drawRoundRect(
-            color = Color.Black.copy(alpha = 0.4f),
-            size = androidx.compose.ui.unit.Size(pauseBtnSize, pauseBtnSize),
-            cornerRadius = androidx.compose.ui.graphics.drawscope.CornerRadius(pauseBtnSize / 2f),
-            topLeft = androidx.compose.ui.geometry.Offset(pauseBtnX, pauseBtnY)
-        )
-        // Pause icon (two bars)
-        val iconW = pauseBtnSize * 0.15f
-        val iconH = pauseBtnSize * 0.5f
-        val iconGap = pauseBtnSize * 0.1f
-        val iconX = pauseBtnX + (pauseBtnSize - iconW * 2 - iconGap) / 2f
-        val iconY = pauseBtnY + (pauseBtnSize - iconH) / 2f
-        drawRect(color = Color.White, size = androidx.compose.ui.unit.Size(iconW, iconH), topLeft = androidx.compose.ui.geometry.Offset(iconX, iconY))
-        drawRect(color = Color.White, size = androidx.compose.ui.unit.Size(iconW, iconH), topLeft = androidx.compose.ui.geometry.Offset(iconX + iconW + iconGap, iconY))
-    }
-    
-    // Health hearts (bottom left)
-    val heartSize = 32f * (screenWidth / 2800f)
-    val heartY = screenHeight - safeBottom - heartSize - 16f
-    for (i in 0 until engine.maxHealth) {
-        val heartX = safeLeft + 16f + i * (heartSize + 8f)
-        val heartColor = if (i < engine.health) Color(0xFFFF6B6B) else Color(0xFF333333)
-        drawCircle(
-            color = heartColor,
-            radius = heartSize / 2f,
-            center = androidx.compose.ui.geometry.Offset(heartX + heartSize / 2f, heartY + heartSize / 2f)
-        )
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        // Recalculate safe areas on resize
     }
 }
 
-fun drawVirtualJoystick(engine: GameEngine) {
-    if (!engine.joystickVisible || engine.joystickFadeAlpha <= 0f) return
-    if (engine.gamepadConnected) return
-    if (engine.joystickMode == JoystickMode.TAP_TO_MOVE) return
-    
-    val alpha = engine.joystickFadeAlpha
-    val baseRadius = engine.joystickRadius
-    val stickRadius = baseRadius / 2f
-    
-    translate(engine.joystickBasePos.x, engine.joystickBasePos.y) {
-        // Base
-        drawCircle(
-            color = Color.Black.copy(alpha = 0.3f * alpha),
-            radius = baseRadius
-        )
-        // Stick
-        val stickOffset = engine.joystickStickPos - engine.joystickBasePos
-        translate(stickOffset.x, stickOffset.y) {
-            drawCircle(
-                color = Color.White.copy(alpha = 0.9f * alpha),
-                radius = stickRadius
-            )
-        }
-        // Dead zone indicator
-        drawCircle(
-            color = Color.White.copy(alpha = 0.1f * alpha),
-            radius = baseRadius * engine.joystickDeadZone,
-            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2f * alpha)
-        )
-    }
-}
+class VirtualJoystick(private var baseX: Float, private var baseY: Float, private val radius: Float, private val screenWidth: Int) {
+    var knobX = baseX
+    var knobY = baseY
+    var isVisible = false
+    var isTracking = false
+    private var currentDirection = PointF(0f, 0f)
+    private val fadeAlpha = 0f
+    private val deadZone = 0.15f
+    private var touchId = -1
 
-@Composable
-fun MainMenuOverlay(engine: GameEngine, onStart: () -> Unit) {
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            // Logo
-            Canvas(modifier = Modifier.size(256.dp)) {
-                val center = androidx.compose.ui.geometry.Offset(128f, 128f)
-                drawCircle(Color(0xFF4ECDC4), radius = 100f, center = center)
-                drawCircle(Color.White, radius = 30f, center = center + androidx.compose.ui.geometry.Offset(20f, -20f))
-                drawCircle(Color.Black, radius = 10f, center = center + androidx.compose.ui.geometry.Offset(25f, -25f))
-            }
-            
-            androidx.compose.foundation.layout.Spacer(modifier = Modifier.padding(32.dp))
-            
-            // High Score Chip
-            Text(
-                text = "Best: ${engine.highScore} • Tier ${engine.highScoreTier}",
-                fontSize = 20.sp,
-                color = Color(0xFFFFD166),
-                fontWeight = FontWeight.Medium
-            )
-            
-            androidx.compose.foundation.layout.Spacer(modifier = Modifier.padding(24.dp))
-            
-            // Play Button
-            Button(
-                onClick = onStart,
-                modifier = Modifier
-                    .fillMaxWidth(0.6f)
-                    .height(56.dp)
-                    .padding(16.dp)
-            ) {
-                Text(text = "Play", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF0A1628))
-            }
-            
-            // Settings Button
-            Button(
-                onClick = { engine.openSettings() },
-                modifier = Modifier
-                    .fillMaxWidth(0.6f)
-                    .height(56.dp)
-                    .padding(16.dp)
-            ) {
-                Text(text = "Settings", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-            }
-            
-            // Credits Button
-            androidx.compose.foundation.layout.Spacer(modifier = Modifier.padding(16.dp))
-            Text(
-                text = "Credits",
-                fontSize = 16.sp,
-                color = Color(0xFF4ECDC4),
-                fontWeight = FontWeight.Medium
-            )
-            
-            androidx.compose.foundation.layout.Spacer(modifier = Modifier.padding(32.dp))
-            
-            Text(
-                text = "Tap-to-move in Settings • Gamepad supported",
-                fontSize = 16.sp,
-                color = Color(0xFFA8C0D0)
-            )
-        }
-    }
-}
+    fun onTouchEvent(event: MotionEvent, camX: Float, camY: Float) {
+        val action = event.actionMasked
+        val idx = event.actionIndex
+        val id = event.getPointerId(idx)
 
-@Composable
-fun PauseOverlay(
-    engine: GameEngine,
-    onResume: () -> Unit,
-    onRestart: () -> Unit,
-    onSettings: () -> Unit,
-    onMenu: () -> Unit
-) {
-    Box(
-        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)),
-        contentAlignment = Alignment.Center
-    ) {
-        Card(
-            modifier = Modifier
-                .fillMaxWidth(0.9f)
-                .fillMaxHeight(0.6f)
-                .padding(24.dp),
-            colors = androidx.compose.material3.CardDefaults.cardColors(
-                containerColor = Color(0xFF0A1628).copy(alpha = 0.95f)
-            )
-        ) {
-            Column(
-                modifier = Modifier.fillMaxSize().padding(32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(24.dp)
-            ) {
-                Text(text = "Paused", fontSize = 48.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFFD166))
-                
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Button(onClick = onResume, modifier = Modifier.weight(1f).height(56.dp)) {
-                        Text(text = "Resume", fontSize = 22.sp, color = Color(0xFF0A1628))
-                    }
-                    Button(onClick = onRestart, modifier = Modifier.weight(1f).height(56.dp)) {
-                        Text(text = "Restart", fontSize = 22.sp, color = Color.White)
-                    }
-                }
-                
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Button(onClick = onSettings, modifier = Modifier.weight(1f).height(56.dp)) {
-                        Text(text = "Settings", fontSize = 22.sp, color = Color.White)
-                    }
-                    Button(onClick = onMenu, modifier = Modifier.weight(1f).height(56.dp)) {
-                        Text(text = "Main Menu", fontSize = 22.sp, color = Color(0xFFFF6B6B))
-                    }
-                }
-                
-                // Sound toggles
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(text = "Music", fontSize = 20.sp, color = Color.White)
-                        Switch(
-                            checked = engine.musicVolume > 0f,
-                            onCheckedChange = { engine.musicVolume = if (it) 0.8f else 0f },
-                            modifier = Modifier.padding(16.dp)
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(text = "SFX", fontSize = 20.sp, color = Color.White)
-                        Switch(
-                            checked = engine.sfxVolume > 0f,
-                            onCheckedChange = { engine.sfxVolume = if (it) 1.0f else 0f },
-                            modifier = Modifier.padding(16.dp)
-                        )
-                    }
+        when (action) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                val tx = event.getX(idx)
+                val ty = event.getY(idx)
+                if (tx < screenWidth / 3f && !isTracking) { // Left 1/3 check
+                    touchId = id
+                    baseX = tx
+                    baseY = ty
+                    knobX = tx
+                    knobY = ty
+                    isTracking = true
+                    isVisible = true
                 }
             }
-        }
-    }
-}
-
-@Composable
-fun SettingsOverlay(engine: GameEngine, onClose: () -> Unit) {
-    var joystickMode by remember { mutableStateOf(engine.joystickMode) }
-    var hapticsEnabled by remember { mutableStateOf(engine.hapticsEnabled) }
-    var musicVolume by remember { mutableStateOf(engine.musicVolume * 100) }
-    var sfxVolume by remember { mutableStateOf(engine.sfxVolume * 100) }
-    
-    Box(
-        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)),
-        contentAlignment = Alignment.Center
-    ) {
-        Card(
-            modifier = Modifier
-                .fillMaxWidth(0.9f)
-                .fillMaxHeight(0.8f)
-                .padding(24.dp),
-            colors = androidx.compose.material3.CardDefaults.cardColors(
-                containerColor = Color(0xFF0A1628).copy(alpha = 0.95f)
-            )
-        ) {
-            androidx.compose.foundation.layout.Column(
-                modifier = Modifier.fillMaxSize().padding(32.dp),
-                verticalArrangement = Arrangement.spacedBy(24.dp)
-            ) {
-                Text(text = "Settings", fontSize = 48.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFFD166))
-                
-                // Controls Section
-                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Text(text = "Controls", fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF4ECDC4))
-                    
-                    // Joystick Mode
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(text = "Joystick Mode", fontSize = 18.sp, color = Color.White)
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(16.dp)
-                        ) {
-                            Button(
-                                onClick = { joystickMode = JoystickMode.VIRTUAL },
-                                modifier = Modifier.weight(1f).height(48.dp),
-                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                                    containerColor = if (joystickMode == JoystickMode.VIRTUAL) Color(0xFF4ECDC4) else Color(0xFF143C6E)
-                                )
-                            ) {
-                                Text(text = "Virtual Joystick", fontSize = 16.sp, color = if (joystickMode == JoystickMode.VIRTUAL) Color(0xFF0A1628) else Color.White)
+            MotionEvent.ACTION_MOVE -> {
+                if (isTracking) {
+                    for (i in 0 until event.pointerCount) {
+                        if (event.getPointerId(i) == touchId) {
+                            val tx = event.getX(i)
+                            val ty = event.getY(i)
+                            val dx = tx - baseX
+                            val dy = ty - baseY
+                            val dist = hypot(dx, dy)
+                            if (dist <= radius) {
+                                knobX = tx
+                                knobY = ty
+                            } else {
+                                knobX = baseX + dx / dist * radius
+                                knobY = baseY + dy / dist * radius
                             }
-                            Button(
-                                onClick = { joystickMode = JoystickMode.TAP_TO_MOVE },
-                                modifier = Modifier.weight(1f).height(48.dp),
-                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                                    containerColor = if (joystickMode == JoystickMode.TAP_TO_MOVE) Color(0xFF4ECDC4) else Color(0xFF143C6E)
-                                )
-                            ) {
-                                Text(text = "Tap-to-Move", fontSize = 16.sp, color = if (joystickMode == JoystickMode.TAP_TO_MOVE) Color(0xFF0A1628) else Color.White)
+                            val ndx = (knobX - baseX) / radius
+                            val ndy = (knobY - baseY) / radius
+                            val mag = hypot(ndx, ndy)
+                            if (mag > deadZone) {
+                                val scale = (mag - deadZone) / (1 - deadZone)
+                                currentDirection.set(ndx / mag * scale, ndy / mag * scale)
+                            } else {
+                                currentDirection.set(0f, 0f)
                             }
+                            break
                         }
                     }
-                    
-                    // Haptics
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(text = "Haptics", fontSize = 18.sp, color = Color.White)
-                        Switch(
-                            checked = hapticsEnabled,
-                            onCheckedChange = { hapticsEnabled = it },
-                            colors = androidx.compose.material3.SwitchDefaults.colors(
-                                thumbColor = Color(0xFF4ECDC4),
-                                trackColor = Color(0xFF4ECDC4).copy(alpha = 0.5f)
-                            )
-                        )
-                    }
                 }
-                
-                // Audio Section
-                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Text(text = "Audio", fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF4ECDC4))
-                    
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(text = "Music Volume: ${musicVolume.toInt()}", fontSize = 18.sp, color = Color.White)
-                        Slider(
-                            value = musicVolume.toFloat(),
-                            onValueChange = { musicVolume = it.roundToInt() },
-                            valueRange = 0f..100f,
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = androidx.compose.material3.SliderDefaults.colors(
-                                thumbColor = Color(0xFF4ECDC4),
-                                activeTrackColor = Color(0xFF4ECDC4)
-                            )
-                        )
-                    }
-                    
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(text = "SFX Volume: ${sfxVolume.toInt()}", fontSize = 18.sp, color = Color.White)
-                        Slider(
-                            value = sfxVolume.toFloat(),
-                            onValueChange = { sfxVolume = it.roundToInt() },
-                            valueRange = 0f..100f,
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = androidx.compose.material3.SliderDefaults.colors(
-                                thumbColor = Color(0xFF4ECDC4),
-                                activeTrackColor = Color(0xFF4ECDC4)
-                            )
-                        )
-                    }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
+                if (event.getPointerId(idx) == touchId) {
+                    isTracking = false
+                    isVisible = false
+                    currentDirection.set(0f, 0f)
+                    touchId = -1
                 }
-                
-                // Data Section
-                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Text(text = "Data", fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF4ECDC4))
-                    
-                    Button(
-                        onClick = { engine.resetHighScore() },
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                            containerColor = Color.Transparent,
-                            contentColor = Color(0xFFFF6B6B)
-                        )
-                    ) {
-                        Text(text = "Reset High Score", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFFF6B6B))
-                    }
-                }
-                
-                // About Section
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(text = "About", fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF4ECDC4))
-                    Text(text = "Fish Growth Game v1.0.0", fontSize = 16.sp, color = Color(0xFFA8C0D0))
-                    Text(text = "Built with Jetpack Compose", fontSize = 16.sp, color = Color(0xFFA8C0D0))
-                }
-                
-                // Close button
-                Button(
-                    onClick = {
-                        engine.joystickMode = joystickMode
-                        engine.hapticsEnabled = hapticsEnabled
-                        engine.musicVolume = musicVolume / 100f
-                        engine.sfxVolume = sfxVolume / 100f
-                        onClose()
-                    },
-                    modifier = Modifier.fillMaxWidth().height(56.dp).padding(top = 16.dp),
-                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF4ECDC4)
-                    )
-                ) {
-                    Text(text = "Done", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF0A1628))
-                }
+            }
+        }
+    }
+
+    fun update(dt: Float) {}
+
+    fun getDirection(): PointF = currentDirection
+
+    fun draw(canvas: Canvas, paint: Paint) {
+        if (!isVisible) return
+        val alpha = 255
+        paint.color = Color.argb(alpha, 255, 255, 255)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 8f
+        canvas.drawCircle(baseX, baseY, radius, paint)
+        paint.style = Paint.Style.FILL
+        canvas.drawCircle(knobX, knobY, radius * 0.4f, paint)
+    }
+}
+
+class CameraController(private val screenWidth: Int, private val screenHeight: Int, private val levelBounds: RectF) {
+    var x = 0f
+    var y = 0f
+    private var targetX = 0f
+    private var targetY = 0f
+    private val smoothing = 0.08f
+
+    fun update(dt: Float, playerX: Float, playerY: Float) {
+        targetX = playerX - screenWidth / 2f
+        targetY = playerY - screenHeight / 2f
+
+        targetX = targetX.coerceIn(levelBounds.left, levelBounds.right - screenWidth)
+        targetY = targetY.coerceIn(levelBounds.top, levelBounds.bottom - screenHeight)
+
+        x += (targetX - x) * smoothing
+        y += (targetY - y) * smoothing
+    }
+}
+
+class HUD(
+    private val safeLeft: Float, private val safeTop: Float,
+    private val safeRight: Float, private val safeBottom: Float,
+    private val safeWidth: Float, private val safeHeight: Float
+) {
+    var pauseButtonBounds = RectF()
+
+    fun update(dt: Float, player: Player, highScore: Int) {}
+
+    fun draw(canvas: Canvas, paint: Paint, player: Player, highScore: Int, gamepadConnected: Boolean, joystickEnabled: Boolean, tapToMoveEnabled: Boolean) {
+        paint.textSize = 28f
+        paint.color = Color.WHITE
+        paint.typeface = Typeface.DEFAULT_BOLD
+
+        val scoreText = "Score: ${player.score}"
+        canvas.drawText(scoreText, safeLeft + 24f, safeTop + 48f, paint)
+
+        val hsText = "Best: ${if (highScore > 0) highScore else "—"}"
+        val hsWidth = paint.measureText(hsText)
+        canvas.drawText(hsText, safeLeft + safeWidth / 2 - hsWidth / 2, safeTop + 48f, paint)
+
+        val tierText = "Tier ${player.tier}"
+        val tierWidth = paint.measureText(tierText)
+        canvas.drawText(tierText, safeRight - 24f - tierWidth, safeTop + 48f, paint)
+
+        val hungerBarWidth = 24f
+        val hungerBarHeight = 400f
+        val hungerX = safeLeft + 24f
+        val hungerY = safeTop + safeHeight / 2 - hungerBarHeight / 2
+
+        paint.color = Color.parseColor("#333333")
+        paint.style = Paint.Style.FILL
+        canvas.drawRoundRect(RectF(hungerX, hungerY, hungerX + hungerBarWidth, hungerY + hungerBarHeight), 12f, 12f, paint)
+
+        val fillHeight = hungerBarHeight * player.hunger / 100f
+        paint.color = Color.parseColor("#FF6B6B")
+        canvas.drawRoundRect(RectF(hungerX, hungerY + hungerBarHeight - fillHeight, hungerX + hungerBarWidth, hungerY + hungerBarHeight), 12f, 12f, paint)
+
+        val pipSize = 48f
+        val pipGap = 12f
+        val pipStartX = safeRight - 24f - pipSize
+        val pipY = safeTop + safeHeight / 2 - pipSize / 2
+
+        for (i in 0..2) {
+            val px = pipStartX - i * (pipSize + pipGap)
+            if (i < player.health) {
+                paint.color = Color.parseColor("#4ECDC4")
+            } else {
+                paint.color = Color.parseColor("#FF3E3E")
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 3f
+            }
+            paint.style = Paint.Style.FILL
+            canvas.drawCircle(px + pipSize / 2, pipY + pipSize / 2, pipSize / 2, paint)
+            paint.style = Paint.Style.FILL
+            paint.strokeWidth = 1f
+        }
+
+        val pauseBtnSize = 64f
+        val pauseBtnX = safeRight - 24f - pauseBtnSize
+        val pauseBtnY = safeTop + 48f + 96f + 16f
+        pauseButtonBounds.set(pauseBtnX, pauseBtnY, pauseBtnX + pauseBtnSize, pauseBtnY + pauseBtnSize)
+
+        paint.color = Color.parseColor("#333333")
+        paint.style = Paint.Style.FILL
+        canvas.drawRoundRect(pauseButtonBounds, 16f, 16f, paint)
+
+        paint.color = Color.WHITE
+        paint.strokeWidth = 4f
+        paint.style = Paint.Style.STROKE
+        val cx = pauseBtnX + pauseBtnSize / 2
+        val cy = pauseBtnY + pauseBtnSize / 2
+        val barW = pauseBtnSize * 0.2f
+        val barH = pauseBtnSize * 0.6f
+        canvas.drawRect(cx - barW * 1.5f, cy - barH / 2, cx - barW / 2, cy + barH / 2, paint)
+        canvas.drawRect(cx + barW / 2, cy - barH / 2, cx + barW * 1.5f, cy + barH / 2, paint)
+        paint.style = Paint.Style.FILL
+        paint.strokeWidth = 1f
+    }
+}
+
+open class Entity(
+    var x: Float, var y: Float,
+    var radius: Float,
+    var speed: Float,
+    var tier: Int
+) {
+    var active = true
+    var age = 0f
+    var despawnDistance = 0f
+
+    open fun update(dt: Float, player: Player, camera: CameraController, entities: MutableList<Entity>, particles: MutableList<Particle>): Boolean {
+        age += dt
+        return false
+    }
+
+    open fun draw(canvas: Canvas, paint: Paint) {}
+
+    fun distanceTo(other: Entity): Float = hypot(x - other.x, y - other.y)
+}
+
+class Player(
+    startX: Float, startY: Float
+) : Entity(startX, startY, 16f, 120f, 1) {
+
+    var health = 3
+    var hunger = 100f
+    var score = 0
+    var invincibleTimer = 0f
+    var rotation = 0f
+    var targetRotation = 0f
+    var currentSize = 32f
+    var turnRate = 5f
+    private var velocityX = 0f
+    private var velocityY = 0f
+
+    companion object {
+        val TIER_SIZES = intArrayOf(32, 40, 52, 68, 88, 112, 144, 180, 216, 240, 256, 256)
+        val TIER_SPEEDS = floatArrayOf(120f, 130f, 140f, 155f, 170f, 190f, 210f, 230f, 250f, 270f, 290f, 300f)
+        val TIER_TURN_RATES = floatArrayOf(5f, 5.5f, 6f, 6.5f, 7f, 7.5f, 8f, 8.5f, 9f, 9.5f, 10f, 10f)
+        val TIER_THRESHOLDS = intArrayOf(0, 100, 300, 600, 1000, 1500, 2200, 3100, 4300, 5800, 7700, 10000)
+    }
+
+    fun update(dt: Float, moveVec: PointF, camera: CameraController): Boolean {
+        hunger -= dt * (100f / 30f)
+        if (hunger < 0) { hunger = 0f; health = max(0, health - dt.toInt()) }
+
+        if (moveVec.x != 0f || moveVec.y != 0f) {
+            targetRotation = atan2(moveVec.y, moveVec.x).toFloat()
+            val diff = ((targetRotation - rotation + PI) % (2 * PI) - PI).toFloat()
+            rotation += (diff * min(1f, dt * turnRate)).toFloat()
+        }
+
+        velocityX = (cos(rotation) * speed).toFloat()
+        velocityY = (sin(rotation) * speed).toFloat()
+        x += velocityX * dt
+        y += velocityY * dt
+
+        if (invincibleTimer > 0) invincibleTimer -= dt
+
+        checkTierUp()
+        return false
+    }
+
+    private fun checkTierUp() {
+        if (tier < 12 && score >= TIER_THRESHOLDS[tier]) {
+            tier++
+            currentSize = TIER_SIZES[tier - 1].toFloat()
+            radius = currentSize / 2f
+            speed = TIER_SPEEDS[tier - 1]
+            turnRate = TIER_TURN_RATES[tier - 1]
+        }
+    }
+
+    fun addScore(baseScore: Int, preyTier: Int) {
+        score += (baseScore * tier / max(1, preyTier)).toInt()
+    }
+
+    fun healHunger(amount: Float) {
+        hunger = min(100f, hunger + amount)
+    }
+
+    fun takeDamage() {
+        if (invincibleTimer <= 0) {
+            health--
+            invincibleTimer = 0.5f
+        }
+    }
+
+    override fun draw(canvas: Canvas, paint: Paint) {
+        canvas.save()
+        canvas.translate(x, y)
+        canvas.rotate((rotation * 180f / PI).toFloat())
+
+        val flash = invincibleTimer > 0 && (invincibleTimer * 10) % 2 < 1
+        if (flash) { paint.colorFilter = PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_ATOP) } else { paint.colorFilter = null }
+
+        paint.color = Color.parseColor("#1AA3A3")
+        paint.style = Paint.Style.FILL
+        val halfSize = currentSize / 2
+        val tailX = -halfSize * 1.2f
+        val bodyWidth = halfSize * 0.8f
+        canvas.drawCircle(0f, 0f, halfSize * 0.9f, paint)
+        canvas.drawOval(RectF(-halfSize, -bodyWidth, halfSize * 0.5f, bodyWidth), paint)
+        canvas.drawCircle(tailX, 0f, halfSize * 0.4f, paint)
+
+        paint.color = Color.WHITE
+        canvas.drawCircle(halfSize * 0.3f, -halfSize * 0.2f, halfSize * 0.12f, paint)
+        paint.color = Color.BLACK
+        canvas.drawCircle(halfSize * 0.35f, -halfSize * 0.2f, halfSize * 0.06f, paint)
+
+        canvas.restore()
+    }
+}
+
+class Prey(
+    x: Float, y: Float,
+    val species: SpeciesData,
+    val sizeVariant: Int,
+    private val levelBounds: RectF
+) : Entity(x, y, species.sizes[sizeVariant] / 2f, species.speed, species.tierMin + sizeVariant) {
+
+    private val random = Random()
+    var wanderAngle = 0f
+    var wanderTimer = 0f
+
+    init {
+        wanderAngle = (random.nextFloat() * 2 * PI).toFloat()
+    }
+    var state = 0 // 0=wander, 1=flee
+    var fleeTargetX = 0f
+    var fleeTargetY = 0f
+
+    override fun update(dt: Float, player: Player, camera: CameraController, entities: MutableList<Entity>, particles: MutableList<Particle>): Boolean {
+        age += dt
+        val maxDim = max(levelBounds.width(), levelBounds.height())
+        if (age > 20f || distanceTo(player) > maxDim * 2) return true
+
+        when (species.behavior) {
+            SpeciesData.BEHAVIOR_WANDER -> updateWander(dt)
+            SpeciesData.BEHAVIOR_FLEE -> updateFlee(dt, player)
+            SpeciesData.BEHAVIOR_CHASE -> updateChase(dt, player)
+            SpeciesData.BEHAVIOR_AMBUSH -> updateAmbush(dt, player)
+            SpeciesData.BEHAVIOR_PATROL -> updatePatrol(dt)
+        }
+
+        x += (cos(wanderAngle) * speed * dt).toFloat()
+        y += (sin(wanderAngle) * speed * dt).toFloat()
+
+        return false
+    }
+
+    private fun updateWander(dt: Float) {
+        wanderTimer -= dt
+        if (wanderTimer <= 0) {
+            wanderAngle += ((random.nextFloat() - 0.5f) * PI / 2).toFloat()
+            wanderTimer = 1f + random.nextFloat() * 2f
+        }
+    }
+
+    private fun updateFlee(dt: Float, player: Player) {
+        val dx = x - player.x
+        val dy = y - player.y
+        val dist = hypot(dx, dy)
+        if (dist < 300f && dist > 0) {
+            wanderAngle = atan2(dy, dx).toFloat()
+        } else {
+            updateWander(dt)
+        }
+    }
+
+    private fun updateChase(dt: Float, player: Player) {
+        val dx = player.x - x
+        val dy = player.y - y
+        val dist = hypot(dx, dy)
+        if (dist < 400f && player.tier > tier) {
+            wanderAngle = atan2(dy, dx).toFloat()
+        } else {
+            updateWander(dt)
+        }
+    }
+
+    private fun updateAmbush(dt: Float, player: Player) {
+        val dx = player.x - x
+        val dy = player.y - y
+        val dist = hypot(dx, dy)
+        if (dist < 200f && player.tier > tier) {
+            wanderAngle = atan2(dy, dx).toFloat()
+            speed = species.speed * 1.5f
+        } else {
+            speed = species.speed
+            updateWander(dt)
+        }
+    }
+
+    private fun updatePatrol(dt: Float) {
+        updateWander(dt)
+    }
+
+    override fun draw(canvas: Canvas, paint: Paint) {
+        canvas.save()
+        canvas.translate(x, y)
+        canvas.rotate((wanderAngle * 180f / PI).toFloat())
+
+        val size = species.sizes[sizeVariant]
+        val halfSize = size / 2f
+
+        paint.color = species.color
+        paint.style = Paint.Style.FILL
+        canvas.drawOval(RectF(-halfSize, -halfSize * 0.5f, halfSize, halfSize * 0.5f), paint)
+        canvas.drawCircle(-halfSize * 0.8f, 0f, halfSize * 0.3f, paint)
+
+        paint.color = Color.WHITE
+        canvas.drawCircle(-halfSize * 0.3f, -halfSize * 0.2f, halfSize * 0.1f, paint)
+        paint.color = Color.BLACK
+        canvas.drawCircle(-halfSize * 0.25f, -halfSize * 0.2f, halfSize * 0.05f, paint)
+
+        canvas.restore()
+    }
+
+    fun onEaten() { active = false }
+}
+
+class Predator(
+    x: Float, y: Float,
+    val species: SpeciesData,
+    val sizeVariant: Int,
+    private val levelBounds: RectF
+) : Entity(x, y, species.sizes[sizeVariant] / 2f, species.speed, species.tierMin + sizeVariant) {
+
+    private val random = Random()
+    var patrolPoints = mutableListOf<PointF>()
+    var patrolIndex = 0
+    private var wanderAngle = 0f
+    private var wanderTimer = 0f
+
+    init {
+        wanderAngle = (random.nextFloat() * 2 * PI).toFloat()
+    }
+
+    override fun update(dt: Float, player: Player, camera: CameraController, entities: MutableList<Entity>, particles: MutableList<Particle>): Boolean {
+        age += dt
+        val maxDim = max(levelBounds.width(), levelBounds.height())
+        if (age > 20f || distanceTo(player) > maxDim * 2) return true
+
+        when (species.behavior) {
+            SpeciesData.BEHAVIOR_CHASE -> updateChase(dt, player)
+            SpeciesData.BEHAVIOR_AMBUSH -> updateAmbush(dt, player)
+            SpeciesData.BEHAVIOR_PATROL -> updatePatrol(dt, player)
+            else -> updateWander(dt)
+        }
+
+        x += (cos(wanderAngle) * speed * dt).toFloat()
+        y += (sin(wanderAngle) * speed * dt).toFloat()
+
+        return false
+    }
+
+    private fun updateWander(dt: Float) {
+        wanderTimer -= dt
+        if (wanderTimer <= 0) {
+            wanderAngle += ((random.nextFloat() - 0.5f) * PI / 2).toFloat()
+            wanderTimer = 2f + random.nextFloat() * 3f
+        }
+    }
+
+    private fun updateChase(dt: Float, player: Player) {
+        val dx = player.x - x
+        val dy = player.y - y
+        val dist = hypot(dx, dy)
+        if (dist < 500f && player.tier <= tier) {
+            wanderAngle = atan2(dy, dx).toFloat()
+        } else {
+            updateWander(dt)
+        }
+    }
+
+    private fun updateAmbush(dt: Float, player: Player) {
+        val dx = player.x - x
+        val dy = player.y - y
+        val dist = hypot(dx, dy)
+        if (dist < 250f && player.tier <= tier) {
+            wanderAngle = atan2(dy, dx).toFloat()
+            speed = (species.speed * 1.8f).toFloat()
+        } else {
+            speed = species.speed
+            updateWander(dt)
+        }
+    }
+
+    private fun updatePatrol(dt: Float, player: Player) {
+        if (patrolPoints.isEmpty()) {
+            for (i in 0..3) {
+                patrolPoints.add(PointF(
+                    x + (random.nextFloat() - 0.5f) * 800f,
+                    y + (random.nextFloat() - 0.5f) * 800f
+                ))
+            }
+        }
+        val target = patrolPoints[patrolIndex]
+        val dx = target.x - x
+        val dy = target.y - y
+        val dist = hypot(dx, dy)
+        if (dist < 50f) {
+            patrolIndex = (patrolIndex + 1) % patrolPoints.size
+        } else {
+            wanderAngle = atan2(dy, dx).toFloat()
+        }
+        val pdx = player.x - x
+        val pdy = player.y - y
+        val pdist = hypot(pdx, pdy)
+        if (pdist < 300f && player.tier <= tier) {
+            wanderAngle = atan2(pdy, pdx).toFloat()
+            speed = (species.speed * 1.3f).toFloat()
+        }
+    }
+
+    override fun draw(canvas: Canvas, paint: Paint) {
+        canvas.save()
+        canvas.translate(x, y)
+        canvas.rotate((wanderAngle * 180f / PI).toFloat())
+
+        val size = species.sizes[sizeVariant]
+        val halfSize = size / 2f
+
+        paint.color = species.color
+        paint.style = Paint.Style.FILL
+        canvas.drawOval(RectF(-halfSize, -halfSize * 0.6f, halfSize, halfSize * 0.6f), paint)
+        canvas.drawCircle(-halfSize, 0f, halfSize * 0.35f, paint)
+
+        paint.color = Color.parseColor("#FF3E3E")
+        canvas.drawCircle(halfSize * 0.3f, -halfSize * 0.25f, halfSize * 0.1f, paint)
+        canvas.drawCircle(halfSize * 0.3f, halfSize * 0.25f, halfSize * 0.1f, paint)
+
+        canvas.restore()
+    }
+}
+
+class HazardHook(
+    x: Float, y: Float
+) : Entity(x, y, 24f, 0f, 0) {
+
+    var warningTimer = 3f
+    var activeHook = false
+    var hookLength = 0f
+    val maxHookLength = 2000f
+
+    override fun update(dt: Float, player: Player, camera: CameraController, entities: MutableList<Entity>, particles: MutableList<Particle>): Boolean {
+        age += dt
+        if (!activeHook) {
+            warningTimer -= dt
+            if (warningTimer <= 0) {
+                activeHook = true
+                hookLength = 0f
+            }
+        } else {
+            hookLength += dt * 3000f
+            if (hookLength >= maxHookLength) return true
+
+            val hookRect = RectF(x - 12f, y, x + 12f, y + hookLength)
+            val playerRect = RectF(player.x - player.radius, player.y - player.radius, player.x + player.radius, player.y + player.radius)
+            if (Rect.intersects(Rect(hookRect.left.toInt(), hookRect.top.toInt(), hookRect.right.toInt(), hookRect.bottom.toInt()), Rect(playerRect.left.toInt(), playerRect.top.toInt(), playerRect.right.toInt(), playerRect.bottom.toInt()))) {
+                player.takeDamage()
+                if (player.health <= 0) return false
+            }
+        }
+        return false
+    }
+
+    override fun draw(canvas: Canvas, paint: Paint) {
+        if (!activeHook) {
+            val alpha = (1f - warningTimer / 3f) * 255
+            paint.color = Color.argb(alpha.toInt(), 255, 62, 62)
+            paint.style = Paint.Style.FILL
+            canvas.drawRect(x - 24f, y, x + 24f, y + maxHookLength, paint)
+        } else {
+            paint.color = Color.parseColor("#FF3E3E")
+            paint.style = Paint.Style.FILL
+            paint.strokeWidth = 4f
+            canvas.drawLine(x, y, x, y + hookLength, paint)
+            canvas.drawCircle(x, y + hookLength, 16f, paint)
+        }
+    }
+}
+
+class HazardJellyfish(
+    x: Float, y: Float,
+    private val levelBounds: RectF
+) : Entity(x, y, 48f, 15f, 0) {
+
+    private val random = Random()
+    var driftAngle = 0f
+    var pulsePhase = 0f
+
+    init {
+        driftAngle = (random.nextFloat() * 2 * PI).toFloat()
+        pulsePhase = (random.nextFloat() * 2 * PI).toFloat()
+    }
+
+    override fun update(dt: Float, player: Player, camera: CameraController, entities: MutableList<Entity>, particles: MutableList<Particle>): Boolean {
+        age += dt
+        val maxDim = max(levelBounds.width(), levelBounds.height())
+        if (age > 30f || distanceTo(player) > maxDim * 2) return true
+
+        pulsePhase += dt * 3
+        val pulse = ((sin(pulsePhase) + 1) / 2).toFloat()
+        radius = 48f + pulse * 12f
+
+        driftAngle += ((random.nextFloat() - 0.5f) * 0.5f).toFloat()
+        x += (cos(driftAngle) * speed * dt).toFloat()
+        y += (sin(driftAngle) * speed * dt).toFloat()
+
+        val dx = player.x - x
+        val dy = player.y - y
+        val dist = hypot(dx, dy)
+        if (dist < radius + player.radius) {
+            player.takeDamage()
+            val knockback = 200f
+            player.x += (dx / dist * knockback).toFloat()
+            player.y += (dy / dist * knockback).toFloat()
+        }
+
+        return false
+    }
+
+    override fun draw(canvas: Canvas, paint: Paint) {
+        canvas.save()
+        canvas.translate(x, y)
+
+        val pulse = ((sin(pulsePhase) + 1) / 2).toFloat()
+        val currentRadius = 48f + pulse * 12f
+
+        paint.color = Color.argb(180, 200, 100, 255)
+        paint.style = Paint.Style.FILL
+        canvas.drawCircle(0f, 0f, currentRadius, paint)
+
+        paint.color = Color.argb(255, 255, 200, 255)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 3f
+        canvas.drawCircle(0f, 0f, currentRadius, paint)
+
+        for (i in 0..3) {
+            val angle = (i * PI / 2 + pulsePhase).toFloat()
+            val len = (currentRadius * 1.5f).toFloat()
+            canvas.drawLine(0f, 0f, (cos(angle) * len).toFloat(), (sin(angle) * len).toFloat(), paint)
+        }
+
+        canvas.restore()
+    }
+}
+
+class Particle(
+    var x: Float, var y: Float,
+    var vx: Float, var vy: Float,
+    var life: Float, var maxLife: Float,
+    var color: Int, var size: Float
+) {
+    fun update(dt: Float): Boolean {
+        x += vx * dt
+        y += vy * dt
+        life -= dt
+        return life <= 0
+    }
+
+    fun draw(canvas: Canvas, paint: Paint) {
+        val alpha = (life / maxLife * 255).toInt()
+        paint.color = Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
+        paint.style = Paint.Style.FILL
+        canvas.drawCircle(x, y, size * (life / maxLife), paint)
+    }
+}
+
+class Spawner(
+    private val screenWidth: Int,
+    private val screenHeight: Int,
+    private val levelBounds: RectF,
+    private val player: Player
+) {
+    private var spawnTimer = 0f
+    private var spawnInterval = 1.2f
+    private val speciesList = mutableListOf<SpeciesData>()
+    private val random = Random()
+
+    init { initializeSpecies() }
+
+    private fun initializeSpecies() {
+        speciesList.add(SpeciesData("Minnow", 1, 3, SpeciesData.BEHAVIOR_WANDER, 10, intArrayOf(16, 20, 24), Color.parseColor("#4ECDC4"), 80f))
+        speciesList.add(SpeciesData("Perch", 2, 5, SpeciesData.BEHAVIOR_FLEE, 25, intArrayOf(24, 32, 40), Color.parseColor("#1AA3A3"), 100f))
+        speciesList.add(SpeciesData("Bass", 4, 7, SpeciesData.BEHAVIOR_CHASE, 50, intArrayOf(40, 56, 72), Color.parseColor("#FF6B6B"), 120f))
+        speciesList.add(SpeciesData("Pike", 6, 9, SpeciesData.BEHAVIOR_AMBUSH, 100, intArrayOf(64, 88, 112), Color.parseColor("#FF3E3E"), 90f))
+        speciesList.add(SpeciesData("Shark", 8, 11, SpeciesData.BEHAVIOR_PATROL, 200, intArrayOf(96, 136, 176), Color.parseColor("#888888"), 110f))
+    }
+
+    fun update(dt: Float, playerTier: Int, entities: MutableList<Entity>) {
+        spawnTimer += dt
+        if (spawnTimer >= spawnInterval) {
+            spawnTimer = 0f
+            spawnInterval = (0.8f + random.nextFloat() * 0.7f) / max(1f, playerTier * 0.1f)
+
+            val activePrey = entities.count { it is Prey }
+            val activePredators = entities.count { it is Predator }
+            if (activePrey + activePredators >= 30) return
+
+            val validSpecies = speciesList.filter { it.tierMin <= playerTier && it.tierMax >= playerTier }
+            if (validSpecies.isEmpty()) return
+
+            val weights = validSpecies.map { it.getWeight(playerTier) }
+            val totalWeight = weights.sum()
+            var r = random.nextFloat() * totalWeight
+            var selected: SpeciesData? = null
+            for (i in validSpecies.indices) {
+                r -= weights[i]
+                if (r <= 0) { selected = validSpecies[i]; break }
+            }
+            selected ?: return
+
+            val edge = random.nextInt(4)
+            var sx: Float
+            var sy: Float
+            when (edge) {
+                0 -> { sx = levelBounds.left - 100f; sy = levelBounds.top + random.nextFloat() * levelBounds.height() }
+                1 -> { sx = levelBounds.right + 100f; sy = levelBounds.top + random.nextFloat() * levelBounds.height() }
+                2 -> { sx = levelBounds.left + random.nextFloat() * levelBounds.width(); sy = levelBounds.top - 100f }
+                else -> { sx = levelBounds.left + random.nextFloat() * levelBounds.width(); sy = levelBounds.bottom + 100f }
+            }
+
+            val sizeVariant = random.nextInt(3)
+            val entity: Entity = if (selected.behavior == SpeciesData.BEHAVIOR_WANDER || selected.behavior == SpeciesData.BEHAVIOR_FLEE) {
+                Prey(sx, sy, selected!!, sizeVariant, levelBounds)
+            } else {
+                Predator(sx, sy, selected!!, sizeVariant, levelBounds)
+            }
+            entities.add(entity)
+        }
+
+        if (random.nextFloat() < dt * 0.02f) {
+            val edge = random.nextInt(4)
+            var hx: Float
+            var hy: Float
+            when (edge) {
+                0 -> { hx = levelBounds.left + random.nextFloat() * levelBounds.width(); hy = levelBounds.top - 100f }
+                1 -> { hx = levelBounds.left + random.nextFloat() * levelBounds.width(); hy = levelBounds.bottom + 100f }
+                2 -> { hx = levelBounds.left - 100f; hy = levelBounds.top + random.nextFloat() * levelBounds.height() }
+                else -> { hx = levelBounds.right + 100f; hy = levelBounds.top + random.nextFloat() * levelBounds.height() }
+            }
+            if (random.nextBoolean()) {
+                entities.add(HazardHook(hx, hy))
+            } else {
+                entities.add(HazardJellyfish(hx, hy, levelBounds))
             }
         }
     }
 }
 
-@Composable
-fun GameOverOverlay(
-    engine: GameEngine,
-    onPlayAgain: () -> Unit,
-    onMenu: () -> Unit,
-    showNewHighScore: Boolean
+class SpeciesData(
+    val name: String,
+    val tierMin: Int,
+    val tierMax: Int,
+    val behavior: Int,
+    val baseScore: Int,
+    val sizes: IntArray,
+    val color: Int,
+    val speed: Float
 ) {
-    Box(
-        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)),
-        contentAlignment = Alignment.Center
-    ) {
-        Card(
-            modifier = Modifier
-                .fillMaxWidth(0.9f)
-                .fillMaxHeight(0.7f)
-                .padding(24.dp),
-            colors = androidx.compose.material3.CardDefaults.cardColors(
-                containerColor = Color(0xFF0A1628).copy(alpha = 0.95f)
-            )
-        ) {
-            Column(
-                modifier = Modifier.fillMaxSize().padding(32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(24.dp)
-            ) {
-                Text(text = "Game Over", fontSize = 48.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFF6B6B))
-                
-                if (showNewHighScore) {
-                    Text(text = "NEW HIGH SCORE!", fontSize = 36.sp, fontWeight = FontWeight.Bold, color = Color(0xFF4ECDC4))
-                }
-                
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Text(text = "Final Score: ${engine.score}", fontSize = 28.sp, color = Color(0xFFFFD166), fontWeight = FontWeight.SemiBold)
-                    Text(text = "Tier Reached: ${engine.tier}", fontSize = 28.sp, color = Color(0xFF4ECDC4), fontWeight = FontWeight.SemiBold)
-                    Text(text = "Fish Eaten: ${engine.fishEaten}", fontSize = 20.sp, color = Color.White)
-                    Text(text = "Time Survived: ${(engine.survivalTime / 60).toInt()}:${(engine.survivalTime % 60).toInt().toString().padStart(2, '0')}", fontSize = 20.sp, color = Color.White)
-                }
-                
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Button(onClick = onPlayAgain, modifier = Modifier.weight(1f).height(56.dp)) {
-                        Text(text = "Play Again", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF0A1628))
-                    }
-                    Button(onClick = onMenu, modifier = Modifier.weight(1f).height(56.dp)) {
-                        Text(text = "Main Menu", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-                    }
-                }
-                
-                Text(
-                    text = "Returning to menu in 5...",
-                    fontSize = 16.sp,
-                    color = Color(0xFFA8C0D0)
-                )
-            }
-        }
+    companion object {
+        const val BEHAVIOR_WANDER = 0
+        const val BEHAVIOR_FLEE = 1
+        const val BEHAVIOR_CHASE = 2
+        const val BEHAVIOR_AMBUSH = 3
+        const val BEHAVIOR_PATROL = 4
+    }
+
+    fun getWeight(playerTier: Int): Float {
+        val center = (tierMin + tierMax) / 2f
+        val diff = abs(playerTier - center)
+        return 1f / (1f + diff * 0.5f)
+    }
+}
+
+class GameState {
+    companion object {
+        fun resetGame() {}
+        fun addScore(base: Int, preyTier: Int) {}
+        fun consumeHunger(delta: Float) {}
+        fun healHunger(amount: Float) {}
+        fun checkTierUp() {}
+        fun registerDeath() {}
+    }
+}
+
+class InputManager {
+    companion object {
+        fun getMoveVector(): PointF { return PointF(0f, 0f) }
+        var gamepadConnected = false
+    }
+}
+
+class Settings {
+    companion object {
+        fun load() {}
+        fun save() {}
+        fun resetHighScore() {}
+    }
+}
+
+class AudioServer {
+    companion object {
+        fun setMasterMute(mute: Boolean) {}
+        fun setMusicVolume(db: Float) {}
+        fun setSfxVolume(db: Float) {}
+        fun playSfx(name: String) {}
+        fun switchMusic(calm: Boolean) {}
     }
 }
