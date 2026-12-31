@@ -1,551 +1,1816 @@
-package com.fishgrowth.game
+package com.beehive.fishgrowth
 
+import android.app.Activity
+import android.content.Context
+import android.content.SharedPreferences
 import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.view.Display
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
 import androidx.appcompat.app.AppCompatActivity
-import android.view.WindowInsets
-import android.view.WindowInsetsController
-import android.content.pm.ActivityInfo
-import android.webkit.WebView
-import android.webkit.WebSettings
-import android.webkit.WebChromeClient
-import android.util.TypedValue
-import android.graphics.Color
-import android.content.res.Configuration
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.canvas.Canvas
+import androidx.compose.foundation.canvas.drawCircle
+import androidx.compose.foundation.canvas.drawImage
+import androidx.compose.foundation.canvas.drawRect
+import androidx.compose.foundation.canvas.drawRoundRect
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.spacedBy
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DerivedState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Rect
+import androidx.compose.ui.graphics.vertex.VertexMode
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.drawContext
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.setContent
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.px
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.Random
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 class MainActivity : AppCompatActivity() {
-    private lateinit var webView: WebView
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        setContent { GameScreen() }
+    }
+    
+    override fun onPause() {
+        super.onPause()
+        GameEngine.instance?.pause()
+    }
+    
+    override fun onResume() {
+        super.onResume()
+        GameEngine.instance?.resume()
+    }
+    
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.source and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK) {
+            GameEngine.instance?.onGamepadMotion(event)
+            return true
+        }
+        return super.onGenericMotionEvent(event)
+    }
+}
 
-        window.setFlags(
-            android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN,
-            android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN
+data class Vec2(val x: Float, val y: Float) {
+    operator fun plus(other: Vec2) = Vec2(x + other.x, y + other.y)
+    operator fun minus(other: Vec2) = Vec2(x - other.x, y - other.y)
+    operator fun times(scalar: Float) = Vec2(x * scalar, y * scalar)
+    operator fun div(scalar: Float) = Vec2(x / scalar, y / scalar)
+    fun length(): Float = sqrt(x * x + y * y)
+    fun normalized(): Vec2 { val l = length(); return if (l > 0) this / l else Vec2(0f, 0f) }
+    fun angle(): Float = atan2(y, x)
+    fun lerp(target: Vec2, t: Float): Vec2 = this + (target - this) * t
+    fun distanceTo(other: Vec2): Float = (this - other).length()
+    fun clamp(maxLen: Float): Vec2 { val l = length(); return if (l > maxLen) normalized() * maxLen else this }
+}
+
+enum class GameMode { MENU, PLAYING, PAUSED, SETTINGS, GAME_OVER }
+enum class JoystickMode { VIRTUAL, TAP_TO_MOVE }
+enum class FishSpecies { MINNOW, PERCH, BASS, PIKE, SHARK }
+enum class FishBehavior { WANDER, FLEE, CHASE, AMBUSH, PATROL }
+enum class HazardType { HOOK, JELLYFISH }
+
+data class TierData(
+    val tier: Int,
+    val size: Float,
+    val speed: Float,
+    val turnRate: Float,
+    val color: Color
+)
+
+data class SpeciesData(
+    val species: FishSpecies,
+    val minTier: Int,
+    val maxTier: Int,
+    val behavior: FishBehavior,
+    val baseScore: Int,
+    val baseSize: Float,
+    val color: Color
+)
+
+data class Entity(
+    val id: Int,
+    var position: Vec2,
+    var velocity: Vec2,
+    var rotation: Float,
+    val tier: Int,
+    val species: FishSpecies?,
+    val isPlayer: Boolean,
+    val isHazard: Boolean,
+    val hazardType: HazardType?,
+    var health: Int,
+    var maxHealth: Int,
+    var alive: Boolean = true,
+    var despawnTimer: Float = 0f,
+    var state: String = "idle",
+    var targetPosition: Vec2? = null,
+    var warningTimer: Float = 0f,
+    var invincibilityTimer: Float = 0f,
+    var knockbackVelocity: Vec2 = Vec2(0f, 0f),
+    var patrolPoints: List<Vec2> = emptyList(),
+    var patrolIndex: Int = 0
+)
+
+class GameEngine private constructor(private val context: Context) {
+    companion object {
+        @Volatile private var INSTANCE: GameEngine? = null
+        fun getInstance(context: Context): GameEngine {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: GameEngine(context).also { INSTANCE = it }
+            }
+        }
+        val instance: GameEngine? get() = INSTANCE
+    }
+    
+    val random = Random()
+    val prefs: SharedPreferences = context.getSharedPreferences("fish_growth_game", Context.MODE_PRIVATE)
+    val vibrator: Vibrator? = context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator?
+    
+    // Screen dimensions
+    var screenWidth: Float = 0f
+    var screenHeight: Float = 0f
+    var safeLeft: Float = 0f
+    var safeTop: Float = 0f
+    var safeRight: Float = 0f
+    var safeBottom: Float = 0f
+    
+    // World bounds (4x screen)
+    val worldWidth: Float = 11200f
+    val worldHeight: Float = 7008f
+    
+    // Camera
+    var cameraPosition: Vec2 = Vec2(0f, 0f)
+    val cameraSmoothing: Float = 0.08f
+    
+    // Game state
+    var mode: GameMode = GameMode.MENU
+    var score: Int = 0
+    var tier: Int = 1
+    var highScore: Int = 0
+    var highScoreTier: Int = 1
+    var hunger: Float = 100f
+    var health: Int = 3
+    var maxHealth: Int = 3
+    var fishEaten: Int = 0
+    var survivalTime: Float = 0f
+    var gamepadConnected: Boolean = false
+    var joystickMode: JoystickMode = JoystickMode.VIRTUAL
+    var hapticsEnabled: Boolean = true
+    var musicVolume: Float = 0.8f
+    var sfxVolume: Float = 1.0f
+    var tapToMoveTarget: Vec2? = null
+    var tapIndicatorTimer: Float = 0f
+    
+    // Entities
+    var entities: MutableList<Entity> = mutableStateListOf()
+    var playerEntity: Entity? = null
+    var nextEntityId: Int = 1
+    
+    // Spawning
+    var spawnTimer: Float = 0f
+    var nextSpawnTime: Float = 1f
+    val maxActiveEntities: Int = 30
+    
+    // Virtual Joystick
+    var joystickActive: Boolean = false
+    var joystickBasePos: Vec2 = Vec2(0f, 0f)
+    var joystickStickPos: Vec2 = Vec2(0f, 0f)
+    var joystickVector: Vec2 = Vec2(0f, 0f)
+    val joystickRadius: Float = 120f // dp, will be converted
+    val joystickDeadZone: Float = 0.15f
+    var joystickFadeAlpha: Float = 0f
+    var joystickVisible: Boolean = false
+    
+    // Pause/Menu
+    var pauseButtonRect: Rect = Rect(0f, 0f, 96f, 96f)
+    var settingsButtonRect: Rect = Rect(0f, 0f, 96f, 96f)
+    
+    // Parallax layers
+    val parallaxOffsets = FloatArray(3) { 0f }
+    val parallaxSpeeds = floatArrayOf(0.1f, 0.3f, 0.6f)
+    
+    // Tier data (12 tiers)
+    val tierData = listOf(
+        TierData(1, 32f, 180f, 6.0f, Color(0xFF4ECDC4)),
+        TierData(2, 40f, 200f, 5.8f, Color(0xFF4ECDC4)),
+        TierData(3, 48f, 220f, 5.6f, Color(0xFF4ECDC4)),
+        TierData(4, 64f, 240f, 5.4f, Color(0xFF4ECDC4)),
+        TierData(5, 80f, 260f, 5.0f, Color(0xFF4ECDC4)),
+        TierData(6, 96f, 280f, 4.6f, Color(0xFFFFD166)),
+        TierData(7, 112f, 300f, 4.2f, Color(0xFFFFD166)),
+        TierData(8, 128f, 320f, 3.8f, Color(0xFFFFD166)),
+        TierData(9, 160f, 350f, 3.5f, Color(0xFFFFD166)),
+        TierData(10, 192f, 380f, 3.3f, Color(0xFFFFD166)),
+        TierData(11, 224f, 400f, 3.2f, Color(0xFFFF6B6B)),
+        TierData(12, 256f, 420f, 3.2f, Color(0xFFFF6B6B))
+    )
+    
+    // Species data
+    val speciesData = listOf(
+        SpeciesData(FishSpecies.MINNOW, 1, 3, FishBehavior.WANDER, 10, 24f, Color(0xFF74B9FF)),
+        SpeciesData(FishSpecies.PERCH, 2, 5, FishBehavior.FLEE, 25, 32f, Color(0xFF55EFC4)),
+        SpeciesData(FishSpecies.BASS, 4, 7, FishBehavior.CHASE, 50, 48f, Color(0xFF00B894)),
+        SpeciesData(FishSpecies.PIKE, 6, 9, FishBehavior.AMBUSH, 100, 64f, Color(0xFFE17055)),
+        SpeciesData(FishSpecies.SHARK, 8, 11, FishBehavior.PATROL, 200, 96f, Color(0xFF636E72))
+    )
+    
+    init {
+        loadSettings()
+        loadHighScore()
+    }
+    
+    fun loadSettings() {
+        joystickMode = if (prefs.getString("joystick_mode", "virtual") == "tap") JoystickMode.TAP_TO_MOVE else JoystickMode.VIRTUAL
+        hapticsEnabled = prefs.getBoolean("haptics", true)
+        musicVolume = prefs.getFloat("music_vol", 0.8f)
+        sfxVolume = prefs.getFloat("sfx_vol", 1.0f)
+    }
+    
+    fun saveSettings() {
+        prefs.edit()
+            .putString("joystick_mode", if (joystickMode == JoystickMode.TAP_TO_MOVE) "tap" else "virtual")
+            .putBoolean("haptics", hapticsEnabled)
+            .putFloat("music_vol", musicVolume)
+            .putFloat("sfx_vol", sfxVolume)
+            .apply()
+    }
+    
+    fun loadHighScore() {
+        highScore = prefs.getInt("high_score", 0)
+        highScoreTier = prefs.getInt("high_score_tier", 1)
+    }
+    
+    fun saveHighScore() {
+        if (score > highScore) {
+            highScore = score
+            highScoreTier = tier
+            prefs.edit()
+                .putInt("high_score", highScore)
+                .putInt("high_score_tier", highScoreTier)
+                .apply()
+        }
+    }
+    
+    fun resetHighScore() {
+        highScore = 0
+        highScoreTier = 1
+        prefs.edit()
+            .putInt("high_score", 0)
+            .putInt("high_score_tier", 1)
+            .apply()
+    }
+    
+    fun startNewGame() {
+        mode = GameMode.PLAYING
+        score = 0
+        tier = 1
+        hunger = 100f
+        health = 3
+        maxHealth = 3
+        fishEaten = 0
+        survivalTime = 0f
+        entities.clear()
+        nextEntityId = 1
+        spawnTimer = 0f
+        nextSpawnTime = 0.8f + random.nextFloat() * 0.7f
+        parallaxOffsets.fill(0f)
+        
+        // Create player at center of world
+        val startPos = Vec2(worldWidth / 2f, worldHeight / 2f)
+        playerEntity = createPlayer(startPos)
+        entities.add(playerEntity!!)
+        cameraPosition = startPos
+    }
+    
+    fun createPlayer(position: Vec2): Entity {
+        val td = tierData[tier - 1]
+        return Entity(
+            id = nextEntityId++,
+            position = position,
+            velocity = Vec2(0f, 0f),
+            rotation = 0f,
+            tier = tier,
+            species = null,
+            isPlayer = true,
+            isHazard = false,
+            hazardType = null,
+            health = health,
+            maxHealth = maxHealth
         )
-
-        webView = WebView(this).apply {
-            layoutParams = android.view.ViewGroup.LayoutParams(
-                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                android.view.ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.setSupportZoom(false)
-            settings.builtInZoomControls = false
-            settings.displayZoomControls = false
-            settings.loadWithOverviewMode = true
-            settings.useWideViewPort = true
-            setBackgroundColor(Color.TRANSPARENT)
-            webChromeClient = WebChromeClient()
-        }
-
-        setContentView(webView)
-
-        val htmlContent = getGameHtml()
-        webView.loadDataWithBaseURL("file:///android_asset/", htmlContent, "text/html", "UTF-8", null)
     }
-
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) {
-            hideSystemBars()
+    
+    fun pause() {
+        if (mode == GameMode.PLAYING) {
+            mode = GameMode.PAUSED
         }
     }
-
-    private fun hideSystemBars() {
-        window.insetsController?.apply {
-            systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            hide(WindowInsets.Type.systemBars())
+    
+    fun resume() {
+        if (mode == GameMode.PAUSED) {
+            mode = GameMode.PLAYING
         }
     }
-
-    override fun onBackPressed() {
-        if (webView.canGoBack()) {
-            webView.goBack()
+    
+    fun restart() {
+        startNewGame()
+    }
+    
+    fun goToMenu() {
+        mode = GameMode.MENU
+        saveHighScore()
+        entities.clear()
+    }
+    
+    fun openSettings() {
+        if (mode == GameMode.PLAYING || mode == GameMode.PAUSED) {
+            mode = GameMode.SETTINGS
+        } else if (mode == GameMode.MENU) {
+            mode = GameMode.SETTINGS
+        }
+    }
+    
+    fun closeSettings() {
+        saveSettings()
+        if (entities.isNotEmpty() && playerEntity != null) {
+            mode = if (health <= 0) GameMode.GAME_OVER else GameMode.PLAYING
         } else {
-            super.onBackPressed()
+            mode = GameMode.MENU
         }
     }
-
-    private fun getGameHtml(): String {
-        return """
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Fish Growth Game</title>
-    <style>
-$getCss()
-    </style>
-</head>
-<body>
-    <div id="game-container">
-        <canvas id="game-canvas"></canvas>
-        <div id="hud-layer" class="canvas-layer">
-            <div id="score-panel">
-                <div id="score-icon"></div>
-                <span id="score-label">0</span>
-            </div>
-            <div id="hunger-panel">
-                <div id="hunger-bar-container">
-                    <div id="hunger-bar-fill"></div>
-                </div>
-            </div>
-            <div id="tier-panel">
-                <div id="tier-icon"></div>
-            </div>
-            <div id="hp-panel">
-                <div id="heart-1" class="heart full"></div>
-                <div id="heart-2" class="heart full"></div>
-                <div id="heart-3" class="heart full"></div>
-            </div>
-            <button id="pause-btn" class="icon-btn" aria-label="Pause"></button>
-        </div>
-        <div id="joystick-layer" class="canvas-layer">
-            <div id="joystick-base">
-                <div id="joystick-stick"></div>
-            </div>
-        </div>
-        <div id="pause-overlay" class="overlay hidden">
-            <div class="overlay-backdrop"></div>
-            <div class="overlay-panel">
-                <h2 id="pause-title">PAUSED</h2>
-                <div class="button-column">
-                    <button id="resume-btn" class="btn primary">Resume</button>
-                    <button id="restart-btn" class="btn secondary">Restart</button>
-                    <button id="settings-btn" class="btn secondary">Settings</button>
-                    <button id="menu-btn" class="btn destructive">Main Menu</button>
-                </div>
-                <div class="sound-toggle-row">
-                    <button id="music-toggle" class="icon-btn toggle" aria-label="Music"></button>
-                    <button id="sfx-toggle" class="icon-btn toggle" aria-label="SFX"></button>
-                </div>
-                <p class="hint-line">Press Start or tap backdrop to resume</p>
-            </div>
-        </div>
-        <div id="settings-overlay" class="overlay hidden">
-            <div class="overlay-backdrop"></div>
-            <div class="overlay-panel settings-panel">
-                <div class="settings-header">
-                    <h2>SETTINGS</h2>
-                    <button id="settings-close" class="icon-btn" aria-label="Close"></button>
-                </div>
-                <div class="settings-section">
-                    <label for="music-slider">Music Volume</label>
-                    <input type="range" id="music-slider" class="slider" min="0" max="100" value="80">
-                    <span id="music-value">80%</span>
-                </div>
-                <div class="settings-section">
-                    <label for="sfx-slider">SFX Volume</label>
-                    <input type="range" id="sfx-slider" class="slider" min="0" max="100" value="100">
-                    <span id="sfx-value">100%</span>
-                </div>
-                <div class="settings-section">
-                    <label>Haptics</label>
-                    <label class="switch">
-                        <input type="checkbox" id="haptics-switch" checked>
-                        <span class="switch-slider"></span>
-                    </label>
-                </div>
-                <div class="settings-section">
-                    <fieldset class="radio-group">
-                        <legend>Control Mode</legend>
-                        <label class="radio-option">
-                            <input type="radio" name="control-mode" id="joystick-radio" value="0" checked>
-                            <span class="radio-custom"></span>
-                            Virtual Joystick
-                        </label>
-                        <label class="radio-option">
-                            <input type="radio" name="control-mode" id="tap-radio" value="1">
-                            <span class="radio-custom"></span>
-                            Tap-to-Move
-                        </label>
-                    </fieldset>
-                </div>
-                <div class="settings-section">
-                    <button id="reset-highscore-btn" class="btn destructive">Reset High Score</button>
-                </div>
-                <div class="settings-footer">
-                    <p>v1.0.0 - All assets licensed</p>
-                </div>
-            </div>
-        </div>
-        <div id="game-over-overlay" class="overlay hidden">
-            <div class="overlay-backdrop"></div>
-            <div class="overlay-panel">
-                <h2 id="game-over-title">GAME OVER</h2>
-                <div class="stats-grid">
-                    <div class="stat-item">
-                        <span class="stat-label">Score</span>
-                        <span id="final-score" class="stat-value gold">0</span>
-                    </div>
-                    <div class="stat-item">
-                        <span class="stat-label">Tier Reached</span>
-                        <span id="final-tier" class="stat-value cyan">1</span>
-                    </div>
-                    <div class="stat-item">
-                        <span class="stat-label">Fish Eaten</span>
-                        <span id="final-eaten" class="stat-value">0</span>
-                    </div>
-                    <div class="stat-item">
-                        <span class="stat-label">Time</span>
-                        <span id="final-time" class="stat-value">00:00</span>
-                    </div>
-                </div>
-                <div id="highscore-banner" class="highscore-banner hidden">
-                    <span>NEW HIGH SCORE!</span>
-                </div>
-                <div class="button-row">
-                    <button id="play-again-btn" class="btn primary">Play Again</button>
-                    <button id="gameover-menu-btn" class="btn secondary">Main Menu</button>
-                </div>
-                <p class="tip-line">Sharks patrol the deep — avoid until Tier 8+</p>
-            </div>
-        </div>
-        <div id="main-menu" class="screen">
-            <div id="parallax-bg">
-                <div class="parallax-layer layer-0"></div>
-                <div class="parallax-layer layer-1"></div>
-                <div class="parallax-layer layer-2"></div>
-            </div>
-            <h1 id="main-title">FISH GROWTH</h1>
-            <p id="main-subtitle">Eat. Grow. Survive.</p>
-            <div class="button-column">
-                <button id="play-btn" class="btn primary">Play</button>
-                <button id="main-settings-btn" class="btn secondary">Settings</button>
-                <button id="quit-btn" class="btn tertiary">Quit</button>
-            </div>
-            <div class="bottom-bar">
-                <p id="highscore-line">Best: — • Tier —</p>
-                <p id="version-text">v1.0.0</p>
-            </div>
-        </div>
-        <div id="boot-screen" class="screen">
-            <div id="boot-logo"></div>
-            <p id="boot-version">v1.0.0</p>
-        </div>
-    </div>
-    <script>
-$getJs()
-    </script>
-</body>
-</html>
-        """.trimIndent()
+    
+    fun onGamepadMotion(event: MotionEvent) {
+        val leftX = event.getAxisValue(MotionEvent.AXIS_X)
+        val leftY = event.getAxisValue(MotionEvent.AXIS_Y)
+        val deadZone = 0.15f
+        if (abs(leftX) > deadZone || abs(leftY) > deadZone) {
+            joystickVector = Vec2(leftX, -leftY).clamp(1f)
+            gamepadConnected = true
+            joystickVisible = false
+        } else {
+            joystickVector = Vec2(0f, 0f)
+        }
     }
-
-    private fun getCss(): String {
-        return """
-* { margin: 0; padding: 0; box-sizing: border-box; }
-html, body { width: 100%; height: 100%; overflow: hidden; background: #001D3D; font-family: 'Nunito', 'NotoSans', sans-serif; touch-action: none; -webkit-tap-highlight-color: transparent; }
-#game-container { width: 100vw; height: 100vh; position: relative; display: flex; align-items: center; justify-content: center; }
-#game-canvas { width: 100%; height: 100%; display: block; }
-.canvas-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
-.canvas-layer > * { pointer-events: auto; }
-#hud-layer { z-index: 10; padding: env(safe-area-inset-top, 10%) env(safe-area-inset-right, 10%) env(safe-area-inset-bottom, 10%) env(safe-area-inset-left, 10%); display: grid; grid-template-areas: "score hunger tier hp pause"; grid-template-columns: auto 1fr auto auto auto; align-items: start; gap: 12px; }
-#score-panel { grid-area: score; background: rgba(0,29,61,0.8); border-radius: 12px; padding: 8px 16px; display: flex; align-items: center; gap: 8px; min-width: 120px; }
-#score-icon { width: 32px; height: 32px; background: #FFD60A; border-radius: 50%; box-shadow: 0 0 8px #FFD60A; flex-shrink: 0; }
-#score-label { color: #FFF; font-family: 'Nunito', sans-serif; font-weight: 700; font-size: 24px; white-space: nowrap; }
-#hunger-panel { grid-area: hunger; justify-self: center; width: 300px; max-width: 40vw; }
-#hunger-bar-container { width: 100%; height: 16px; background: rgba(0,29,61,0.8); border: 2px solid #001D3D; border-radius: 10px; overflow: hidden; }
-#hunger-bar-fill { width: 100%; height: 100%; background: linear-gradient(90deg, #00F5D4, #00B4D8); border-radius: 8px; transition: width 0.1s linear, background 0.3s; }
-#hunger-bar-fill.low { background: #FF6B6B; animation: pulse 1s infinite; }
-@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.6; } }
-#tier-panel { grid-area: tier; justify-self: end; width: 64px; height: 64px; background: rgba(0,29,61,0.8); border-radius: 12px; display: flex; align-items: center; justify-content: center; }
-#tier-icon { width: 48px; height: 48px; background: #00F5D4; border-radius: 50%; transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1); }
-#tier-icon.pop { transform: scale(1.2); }
-#hp-panel { grid-area: hp; justify-self: end; display: flex; gap: 6px; }
-.heart { width: 32px; height: 32px; background: #3D3D3D; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z'/%3E%3C/svg%3E") center/contain; transition: background 0.2s; }
-.heart.full { background: #FF6B6B; }
-.heart.empty { background: #3D3D3D; }
-.heart.shatter { animation: shatter 0.6s forwards; }
-@keyframes shatter { 0% { transform: scale(1); opacity: 1; } 100% { transform: scale(0); opacity: 0; } }
-.heart.blink { animation: blink 0.1s infinite; }
-@keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
-#pause-btn { grid-area: pause; width: 48px; height: 48px; background: rgba(0,29,61,0.8); border: none; border-radius: 12px; display: flex; align-items: center; justify-content: center; cursor: pointer; }
-#pause-btn::before { content: ''; width: 24px; height: 24px; background: #FFF; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 19h4V5H6v14zm8-14v14h4V5h-4z'/%3E%3C/svg%3E") center/contain; transition: transform 0.1s; }
-#pause-btn:active::before { transform: rotate(90deg); }
-#joystick-layer { z-index: 5; pointer-events: none; }
-#joystick-base { position: absolute; bottom: env(safe-area-inset-bottom, 10%); left: env(safe-area-inset-left, 10%); width: 180px; height: 180px; border-radius: 50%; background: rgba(0,29,61,0.5); display: flex; align-items: center; justify-content: center; opacity: 0; transform: scale(0.8); transition: opacity 0.1s, transform 0.1s; pointer-events: auto; touch-action: none; }
-#joystick-base.visible { opacity: 1; transform: scale(1); }
-#joystick-stick { width: 90px; height: 90px; border-radius: 50%; background: rgba(0,180,216,0.8); position: relative; transition: transform 0.05s linear; }
-.overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 100; display: flex; align-items: center; justify-content: center; padding: 20px; }
-.overlay.hidden { display: none !important; }
-.overlay-backdrop { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.7); animation: fadeIn 0.15s; }
-.overlay-panel { position: relative; background: rgba(0,29,61,0.95); border-radius: 24px; box-shadow: 0 8px 32px rgba(0,0,0,0.6); padding: 40px; width: 100%; max-width: 600px; max-height: 90vh; overflow-y: auto; text-align: center; border: 1px solid rgba(0,180,216,0.3); }
-.settings-panel { max-width: 700px; max-height: 95vh; }
-@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
-#pause-title, #game-over-title { color: #00F5D4; font-family: 'Nunito', sans-serif; font-weight: 700; font-size: 36px; margin-bottom: 24px; }
-#game-over-title { color: #FF6B6B; font-size: 48px; }
-.button-column { display: flex; flex-direction: column; gap: 16px; margin-bottom: 24px; }
-.button-row { display: flex; gap: 16px; justify-content: center; flex-wrap: wrap; margin-top: 24px; }
-.btn { padding: 16px 32px; border: none; border-radius: 12px; font-family: 'Nunito', sans-serif; font-weight: 600; font-size: 24px; cursor: pointer; transition: transform 0.1s, background 0.1s; min-width: 180px; }
-.btn:active { transform: scale(0.98); }
-.btn.primary { background: #0077B6; color: #FFF; }
-.btn.primary:hover { background: #00B4D8; }
-.btn.secondary { background: #023E8A; color: #FFF; }
-.btn.secondary:hover { background: #0077B6; }
-.btn.destructive { background: #FF6B6B; color: #FFF; }
-.btn.destructive:hover { background: #FF3333; }
-.btn.tertiary { background: transparent; color: #FFF80; text-decoration: underline; padding: 12px 24px; }
-.icon-btn { width: 48px; height: 48px; border: none; background: rgba(0,29,61,0.8); border-radius: 12px; display: flex; align-items: center; justify-content: center; cursor: pointer; color: #FFF; }
-.icon-btn.toggle::before { content: '🔊'; font-size: 24px; }
-.icon-btn.toggle.off::before { content: '🔇'; }
-.sound-toggle-row { display: flex; gap: 24px; justify-content: center; margin-bottom: 16px; }
-.hint-line, .tip-line { color: #FFF99; font-size: 16px; margin-top: 16px; font-family: 'Nunito', sans-serif; }
-.settings-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 32px; }
-.settings-header h2 { color: #00F5D4; font-family: 'Nunito', sans-serif; font-weight: 700; font-size: 36px; }
-.settings-section { margin-bottom: 24px; text-align: left; }
-.settings-section label { display: block; color: #FFF; font-family: 'Nunito', sans-serif; font-size: 20px; margin-bottom: 12px; }
-.settings-section legend { color: #FFF; font-family: 'Nunito', sans-serif; font-size: 20px; margin-bottom: 12px; }
-.slider { width: 100%; height: 8px; -webkit-appearance: none; appearance: none; background: #001D3D; border-radius: 4px; outline: none; }
-.slider::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 24px; height: 24px; border-radius: 50%; background: #00F5D4; cursor: pointer; transition: transform 0.1s; box-shadow: 0 2px 8px rgba(0,0,0,0.4); }
-.slider::-webkit-slider-thumb:hover { transform: scale(1.1); }
-.switch { position: relative; display: inline-block; width: 60px; height: 36px; }
-.switch input { opacity: 0; width: 0; height: 0; }
-.switch-slider { position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; background: #023E8A; transition: .4s; border-radius: 36px; }
-.switch-slider:before { position: absolute; content: ""; height: 28px; width: 28px; left: 4px; bottom: 4px; background: white; transition: .4s; border-radius: 50%; }
-.switch input:checked + .switch-slider { background: #00B4D8; }
-.switch input:checked + .switch-slider:before { transform: translateX(24px); }
-.radio-group { display: flex; flex-direction: column; gap: 12px; }
-.radio-option { display: flex; align-items: center; gap: 16px; padding: 16px; background: rgba(0,29,61,0.5); border-radius: 12px; cursor: pointer; transition: background 0.2s; }
-.radio-option:hover { background: rgba(0,180,216,0.25); }
-.radio-option input { display: none; }
-.radio-custom { width: 24px; height: 24px; border: 2px solid #00B4D8; border-radius: 50%; position: relative; transition: all 0.2s; }
-.radio-option input:checked + .radio-custom { background: #00B4D8; }
-.radio-option input:checked + .radio-custom::after { content: ''; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 10px; height: 10px; border-radius: 50%; background: #001D3D; }
-.settings-footer { margin-top: 32px; color: #FFF99; font-size: 16px; }
-.stats-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; margin-bottom: 24px; }
-.stat-item { background: rgba(0,29,61,0.8); padding: 16px; border-radius: 12px; }
-.stat-label { display: block; color: #FFFCC; font-family: 'Nunito', sans-serif; font-size: 18px; margin-bottom: 4px; }
-.stat-value { color: #FFF; font-family: 'Nunito', sans-serif; font-weight: 700; font-size: 28px; }
-.stat-value.gold { color: #FFD60A; }
-.stat-value.cyan { color: #00F5D4; }
-.highscore-banner { background: linear-gradient(90deg, #FFD60A, #FFA500); color: #001D3D; padding: 16px; border-radius: 12px; font-family: 'Nunito', sans-serif; font-weight: 700; font-size: 24px; margin-bottom: 24px; animation: popIn 0.3s cubic-bezier(0.34, 1.56, 0.64, 1); }
-@keyframes popIn { 0% { transform: scale(0); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
-.screen { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #001D3D; z-index: 50; }
-#parallax-bg { position: absolute; top: 0; left: 0; width: 100%; height: 100%; overflow: hidden; z-index: 0; }
-.parallax-layer { position: absolute; top: 0; left: 0; width: 200%; height: 100%; background-size: cover; background-repeat: repeat-x; }
-.layer-0 { background: #001D3D; z-index: 0; }
-.layer-1 { background: linear-gradient(180deg, #003566 0%, #001D3D 100%); z-index: 1; opacity: 0.6; animation: scrollBg 60s linear infinite; }
-.layer-2 { background: radial-gradient(ellipse at bottom, #0077B6 0%, transparent 70%); z-index: 2; opacity: 0.4; animation: scrollBg 30s linear infinite; }
-@keyframes scrollBg { 0% { transform: translateX(0); } 100% { transform: translateX(-50%); } }
-#main-title { color: #00F5D4; font-family: 'Nunito', sans-serif; font-weight: 700; font-size: 72px; text-shadow: 0 0 4px #001D3D, 0 4px 8px #00000080; z-index: 10; margin-bottom: 8px; letter-spacing: 2px; }
-#main-subtitle { color: #FFFCC; font-family: 'Nunito', sans-serif; font-weight: 400; font-size: 24px; z-index: 10; margin-bottom: 48px; }
-.button-column { z-index: 10; width: 100%; max-width: 400px; }
-.bottom-bar { position: absolute; bottom: 60px; left: 0; right: 0; display: flex; flex-direction: column; align-items: center; gap: 8px; z-index: 10; }
-#highscore-line { color: #FFD60A; font-family: 'Nunito', sans-serif; font-size: 20px; }
-#version-text { color: #FFF99; font-family: 'Roboto', sans-serif; font-weight: 500; font-size: 14px; }
-#boot-screen { background: #001D3D; }
-#boot-logo { width: 256px; height: 256px; background: #00B4D8; border-radius: 50%; box-shadow: 0 0 64px #00B4D8, 0 0 128px #00B4D840; animation: fadeIn 0.6s, fadeOut 0.3s 1.4s forwards; }
-@keyframes fadeOut { to { opacity: 0; } }
-#boot-version { position: absolute; bottom: 80px; left: 0; right: 0; color: #FFF80; font-family: 'Roboto', sans-serif; font-weight: 500; font-size: 16px; text-align: center; }
-        """.trimIndent()
+    
+    fun getMoveVector(): Vec2 {
+        if (gamepadConnected) {
+            return joystickVector
+        }
+        if (joystickMode == JoystickMode.TAP_TO_MOVE) {
+            tapToMoveTarget?.let { target ->
+                val player = playerEntity ?: return Vec2(0f, 0f)
+                val dir = (target - player.position).normalized()
+                if (player.position.distanceTo(target) < 50f) {
+                    tapToMoveTarget = null
+                }
+                return dir
+            }
+            return Vec2(0f, 0f)
+        }
+        return if (joystickActive) joystickVector else Vec2(0f, 0f)
     }
-
-    private fun getJs(): String {
-        return """
-const GameState = {
-    score: 0, tier: 1, hp: 3, hunger: 100, time: 0, fishEaten: 0, highScore: 0, highTier: 0, paused: false, gameRunning: false,
-    initNewGame() { this.score = 0; this.tier = 1; this.hp = 3; this.hunger = 100; this.time = 0; this.fishEaten = 0; this.paused = false; this.gameRunning = true; },
-    addScore(base, preyTier) { this.score += Math.floor(base * (this.tier / preyTier)); HUD.updateScore(this.score); this.checkTierUp(); },
-    consumeFood() { this.hunger = Math.min(100, this.hunger + 15); HUD.updateHunger(this.hunger); },
-    takeDamage() { if (this.invincible) return; this.hp--; this.invincible = true; setTimeout(() => this.invincible = false, 500); HUD.updateHP(this.hp); if (this.checkDeath()) GameOver.show(); },
-    checkDeath() { return this.hp <= 0; },
-    tickHunger(delta) { this.hunger -= delta * (100/30); if (this.hunger <= 0) { this.hunger = 0; this.hp -= delta; HUD.updateHP(this.hp); if (this.checkDeath()) GameOver.show(); } HUD.updateHunger(this.hunger); },
-    tierUp() { this.tier++; Player.applyTier(this.tier); HUD.updateTier(this.tier); InputManager.vibrateTierUp(); },
-    saveHighScore() { if (this.score > this.highScore) { this.highScore = this.score; this.highTier = this.tier; localStorage.setItem('highscore', JSON.stringify({score: this.highScore, tier: this.highTier})); } },
-    loadHighScore() { const data = localStorage.getItem('highscore'); if (data) { const parsed = JSON.parse(data); this.highScore = parsed.score || 0; this.highTier = parsed.tier || 0; } MainMenu.updateHighScore(); },
-    resetHighScore() { this.highScore = 0; this.highTier = 0; localStorage.removeItem('highscore'); MainMenu.updateHighScore(); }
-};
-
-const AudioServer = {
-    musicVolume: -3, sfxVolume: 0, musicPlaying: false,
-    playMusic(track, fade=1.0) { console.log('Play music:', track); },
-    playSfx(name) { console.log('Play SFX:', name); },
-    setMusicVolume(db) { this.musicVolume = db; localStorage.setItem('musicVolume', db); },
-    setSfxVolume(db) { this.sfxVolume = db; localStorage.setItem('sfxVolume', db); },
-    duckMaster(amountDb=-20, duration=0.2) { console.log('Duck master'); },
-    restoreMaster(duration=0.2) { console.log('Restore master'); },
-    load() { this.musicVolume = parseFloat(localStorage.getItem('musicVolume')) || -3; this.sfxVolume = parseFloat(localStorage.getItem('sfxVolume')) || 0; }
-};
-
-const InputManager = {
-    moveVector: {x: 0, y: 0}, controlMode: 0, hapticsEnabled: true, gamepadConnected: false, joystickActive: false, joystickCenter: {x: 0, y: 0}, tapTarget: null,
-    getMoveVector() { return this.moveVector; },
-    setControlMode(mode) { this.controlMode = mode; localStorage.setItem('controlMode', mode); VirtualJoystick.updateVisibility(); },
-    setHapticsEnabled(enabled) { this.hapticsEnabled = enabled; localStorage.setItem('haptics', enabled); },
-    vibrateEat() { if (this.hapticsEnabled && navigator.vibrate) navigator.vibrate(12); },
-    vibrateTierUp() { if (this.hapticsEnabled && navigator.vibrate) navigator.vibrate(12); },
-    vibrateDeath() { if (this.hapticsEnabled && navigator.vibrate) navigator.vibrate([0,30,10,30]); },
-    load() { this.controlMode = parseInt(localStorage.getItem('controlMode')) || 0; this.hapticsEnabled = localStorage.getItem('haptics') !== 'false'; },
-    directionChanged(vec) { this.moveVector = vec; }
-};
-
-const Settings = {
-    load() { InputManager.load(); AudioServer.load(); },
-    save() { localStorage.setItem('settings', JSON.stringify({musicVolume: AudioServer.musicVolume, sfxVolume: AudioServer.sfxVolume, haptics: InputManager.hapticsEnabled, controlMode: InputManager.controlMode})); },
-    getMusicVolume() { return AudioServer.musicVolume; },
-    getSfxVolume() { return AudioServer.sfxVolume; },
-    getHaptics() { return InputManager.hapticsEnabled; },
-    getControlMode() { return InputManager.controlMode; }
-};
-
-const TierData = {
-    tiers: [
-        {size: 32, speed: 120, turnRate: 4.0}, {size: 40, speed: 135, turnRate: 4.5},
-        {size: 50, speed: 150, turnRate: 5.0}, {size: 64, speed: 170, turnRate: 5.5},
-        {size: 80, speed: 190, turnRate: 6.0}, {size: 96, speed: 210, turnRate: 6.5},
-        {size: 112, speed: 230, turnRate: 7.0}, {size: 128, speed: 250, turnRate: 7.2},
-        {size: 160, speed: 270, turnRate: 7.5}, {size: 192, speed: 285, turnRate: 7.7},
-        {size: 224, speed: 295, turnRate: 7.9}, {size: 256, speed: 300, turnRate: 8.0}
-    ],
-    getTierData(tier) { return this.tiers[Math.max(1, Math.min(12, tier)) - 1]; }
-};
-
-const SpeciesData = {
-    species: {
-        minnow: {tierMin: 1, tierMax: 3, behavior: 'wander', baseScore: 10, color: '#00F5D4'},
-        perch: {tierMin: 2, tierMax: 5, behavior: 'flee', baseScore: 25, color: '#00B4D8'},
-        bass: {tierMin: 4, tierMax: 7, behavior: 'chase', baseScore: 50, color: '#0077B6'},
-        pike: {tierMin: 6, tierMax: 9, behavior: 'ambush', baseScore: 100, color: '#023E8A'},
-        shark: {tierMin: 8, tierMax: 11, behavior: 'patrol', baseScore: 200, color: '#FF6B6B'}
-    },
-    getSpeciesData(name) { return this.species[name]; },
-    getRandomForTier(tier) { const valid = Object.entries(this.species).filter(([_, s]) => tier >= s.tierMin && tier <= s.tierMax); if (valid.length === 0) return null; const weights = valid.map(([_, s]) => 1 / (Math.abs(s.tierMin - tier) + 1)); let sum = 0, r = Math.random() * weights.reduce((a,b)=>a+b,0); for (let i=0; i<valid.length; i++) { sum += weights[i]; if (r <= sum) return valid[i]; } return valid[0]; }
-};
-
-const Spawner = {
-    timer: null, activeFish: [],
-    start(playerTier) { this.stop(); this.spawnLoop(playerTier); },
-    stop() { if (this.timer) clearTimeout(this.timer); },
-    spawnLoop(playerTier) { if (!GameState.gameRunning) return; this.spawnFish(playerTier); const delay = 800 + Math.random() * 700; this.timer = setTimeout(() => this.spawnLoop(playerTier), delay); },
-    spawnFish(playerTier) { if (this.activeFish.length >= 30) return; const speciesEntry = SpeciesData.getRandomForTier(playerTier); if (!speciesEntry) return; const [name, data] = speciesEntry; const tier = data.tierMin + Math.floor(Math.random() * (data.tierMax - data.tierMin + 1)); const side = Math.floor(Math.random() * 4); let x, y; const margin = 200; const worldW = 11200, worldH = 7008; switch(side) { case 0: x = -margin; y = Math.random() * worldH; break; case 1: x = worldW + margin; y = Math.random() * worldH; break; case 2: x = Math.random() * worldW; y = -margin; break; case 3: x = Math.random() * worldW; y = worldH + margin; break; } const fish = new Fish(x, y, tier, name, data); this.activeFish.push(fish); fish.onDespawn = () => { const idx = this.activeFish.indexOf(fish); if (idx > -1) this.activeFish.splice(idx, 1); }; },
-    update(delta, playerX, playerY) { this.activeFish.forEach(fish => fish.update(delta, playerX, playerY)); }
-};
-
-const CameraController = {
-    x: 0, y: 0, target: null, smoothing: 0.08, limits: {x: 0, y: 0, w: 11200, h: 7008},
-    setTarget(node) { this.target = node; },
-    setLimits(rect) { this.limits = rect; },
-    setSmoothing(s) { this.smoothing = s; },
-    update() { if (!this.target) return; const targetX = this.target.x - canvas.width/2; const targetY = this.target.y - canvas.height/2; this.x += (targetX - this.x) * this.smoothing; this.y += (targetY - this.y) * this.smoothing; this.x = Math.max(this.limits.x, Math.min(this.limits.x + this.limits.w - canvas.width, this.x)); this.y = Math.max(this.limits.y, Math.min(this.limits.y + this.limits.h - canvas.height, this.y)); }
-};
-
-class FishBase {
-    constructor(x, y, tier, speciesName, speciesData) { this.x = x; this.y = y; this.tier = tier; this.speciesName = speciesName; this.speciesData = speciesData; this.tierData = TierData.getTierData(tier); this.size = this.tierData.size; this.speed = this.tierData.speed; this.turnRate = this.tierData.turnRate; this.rotation = 0; this.targetRotation = 0; this.alive = true; this.despawnTimer = 20; this.spawnX = x; this.spawnY = y; }
-    moveToward(targetX, targetY, delta) { const dx = targetX - this.x; const dy = targetY - this.y; const dist = Math.hypot(dx, dy); if (dist < 1) return; this.targetRotation = Math.atan2(dy, dx); let diff = this.targetRotation - this.rotation; while (diff > Math.PI) diff -= 2*Math.PI; while (diff < -Math.PI) diff += 2*Math.PI; this.rotation += diff * Math.min(1, this.turnRate * delta); this.x += Math.cos(this.rotation) * this.speed * delta; this.y += Math.sin(this.rotation) * this.speed * delta; }
-    despawnCheck() { this.despawnTimer -= 1/60; const dx = this.x - this.spawnX; const dy = this.y - this.spawnY; if (this.despawnTimer <= 0 || Math.hypot(dx, dy) > Math.max(canvas.width, canvas.height) * 2) { this.alive = false; if (this.onDespawn) this.onDespawn(); } }
+    
+    fun vibrate(pattern: VibrationPattern) {
+        if (!hapticsEnabled || vibrator == null) return
+        try {
+            when (pattern) {
+                VibrationPattern.EAT_TIERUP -> vibrator?.vibrate(VibrationEffect.createOneShot(12, VibrationEffect.DEFAULT_AMPLITUDE))
+                VibrationPattern.DEATH -> vibrator?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 30, 10, 30), -1))
+            }
+        } catch (e: Exception) {
+            // Ignore vibration errors
+        }
+    }
+    
+    enum class VibrationPattern { EAT_TIERUP, DEATH }
+    
+    fun updateScreenDimensions(width: Float, height: Float, safeArea: Rect) {
+        screenWidth = width
+        screenHeight = height
+        safeLeft = safeArea.left
+        safeTop = safeArea.top
+        safeRight = width - safeArea.right
+        safeBottom = height - safeArea.bottom
+        joystickRadius = 120f * (width / 2800f) // Scale from design dp
+        
+        // Pause button top-right
+        val btnSize = 96f * (width / 2800f)
+        pauseButtonRect = Rect(safeRight - btnSize - 16f, safeTop + 16f, safeRight - 16f, safeTop + 16f + btnSize)
+    }
+    
+    fun update(deltaTime: Float) {
+        if (mode != GameMode.PLAYING) return
+        
+        survivalTime += deltaTime
+        
+        // Update hunger
+        hunger -= deltaTime * (100f / 30f)
+        if (hunger < 0f) hunger = 0f
+        if (hunger <= 0f) {
+            health = max(0, health - (deltaTime * 1).toInt())
+            if (health <= 0) {
+                gameOver()
+                return
+            }
+        }
+        
+        // Update player
+        updatePlayer(deltaTime)
+        
+        // Update camera
+        updateCamera(deltaTime)
+        
+        // Update entities
+        updateEntities(deltaTime)
+        
+        // Spawn new entities
+        spawnTimer += deltaTime
+        if (spawnTimer >= nextSpawnTime && entities.count { !it.isPlayer && !it.isHazard } < maxActiveEntities) {
+            spawnEntity()
+            spawnTimer = 0f
+            nextSpawnTime = 0.8f + random.nextFloat() * 0.7f
+        }
+        
+        // Check tier up
+        checkTierUp()
+        
+        // Update parallax
+        updateParallax(deltaTime)
+        
+        // Update invincibility
+        playerEntity?.let { it.invincibilityTimer = max(0f, it.invincibilityTimer - deltaTime) }
+        
+        // Update tap indicator
+        if (tapIndicatorTimer > 0f) tapIndicatorTimer -= deltaTime
+    }
+    
+    fun updatePlayer(deltaTime: Float) {
+        val player = playerEntity ?: return
+        val moveVec = getMoveVector()
+        
+        if (moveVec.length() > 0.01f) {
+            val targetAngle = moveVec.angle()
+            val turnRate = tierData[tier - 1].turnRate
+            val angleDiff = normalizeAngle(targetAngle - player.rotation)
+            val maxTurn = turnRate * deltaTime
+            player.rotation += max(-maxTurn, min(maxTurn, angleDiff))
+            
+            val speed = tierData[tier - 1].speed
+            player.velocity = Vec2(cos(player.rotation), sin(player.rotation)) * speed
+        } else {
+            player.velocity = Vec2(0f, 0f)
+        }
+        
+        // Apply knockback
+        if (player.knockbackVelocity.length() > 0f) {
+            player.velocity += player.knockbackVelocity
+            player.knockbackVelocity *= 0.9f
+            if (player.knockbackVelocity.length() < 10f) player.knockbackVelocity = Vec2(0f, 0f)
+        }
+        
+        // Move player
+        player.position += player.velocity * deltaTime
+        
+        // Clamp to world bounds with margin
+        val margin = tierData[tier - 1].size
+        player.position = Vec2(
+            max(margin, min(worldWidth - margin, player.position.x)),
+            max(margin, min(worldHeight - margin, player.position.y))
+        )
+    }
+    
+    fun normalizeAngle(angle: Float): Float {
+        var a = angle
+        while (a > 3.14159f) a -= 6.28318f
+        while (a < -3.14159f) a += 6.28318f
+        return a
+    }
+    
+    fun updateCamera(deltaTime: Float) {
+        val player = playerEntity ?: return
+        val targetPos = player.position
+        cameraPosition = cameraPosition.lerp(targetPos, cameraSmoothing)
+        
+        // Clamp camera to world bounds (half screen)
+        val halfW = screenWidth / 2f
+        val halfH = screenHeight / 2f
+        cameraPosition = Vec2(
+            max(halfW, min(worldWidth - halfW, cameraPosition.x)),
+            max(halfH, min(worldHeight - halfH, cameraPosition.y))
+        )
+    }
+    
+    fun updateParallax(deltaTime: Float) {
+        val player = playerEntity ?: return
+        for (i in 0..2) {
+            parallaxOffsets[i] += player.velocity.x * parallaxSpeeds[i] * deltaTime * 0.01f
+        }
+    }
+    
+    fun updateEntities(deltaTime: Float) {
+        val player = playerEntity
+        val toRemove = mutableListOf<Entity>()
+        
+        for (entity in entities) {
+            if (!entity.alive) {
+                toRemove.add(entity)
+                continue
+            }
+            
+            if (entity.isPlayer) continue
+            
+            // Update despawn timer
+            entity.despawnTimer += deltaTime
+            if (entity.despawnTimer > 20f) {
+                entity.alive = false
+                continue
+            }
+            
+            // Check distance from player (despawn if 2 screen widths away)
+            val maxDist = screenWidth * 2f
+            if (player != null && entity.position.distanceTo(player.position) > maxDist) {
+                entity.alive = false
+                continue
+            }
+            
+            // Update AI
+            updateEntityAI(entity, deltaTime, player)
+            
+            // Apply velocity
+            entity.position += entity.velocity * deltaTime
+            
+            // Update invincibility
+            if (entity.invincibilityTimer > 0f) entity.invincibilityTimer -= deltaTime
+            
+            // Apply knockback
+            if (entity.knockbackVelocity.length() > 0f) {
+                entity.velocity += entity.knockbackVelocity
+                entity.knockbackVelocity *= 0.9f
+                if (entity.knockbackVelocity.length() < 10f) entity.knockbackVelocity = Vec2(0f, 0f)
+            }
+            
+            // Update hazard specific
+            if (entity.isHazard) {
+                updateHazard(entity, deltaTime)
+            }
+        }
+        
+        entities.removeAll(toRemove)
+    }
+    
+    fun updateEntityAI(entity: Entity, deltaTime: Float, player: Entity?) {
+        val speciesInfo = entity.species?.let { s -> speciesData.find { it.species == s } }
+        if (speciesInfo == null) return
+        
+        when (speciesInfo.behavior) {
+            FishBehavior.WANDER -> updateWanderAI(entity, deltaTime)
+            FishBehavior.FLEE -> updateFleeAI(entity, deltaTime, player)
+            FishBehavior.CHASE -> updateChaseAI(entity, deltaTime, player)
+            FishBehavior.AMBUSH -> updateAmbushAI(entity, deltaTime, player)
+            FishBehavior.PATROL -> updatePatrolAI(entity, deltaTime)
+        }
+    }
+    
+    fun updateWanderAI(entity: Entity, deltaTime: Float) {
+        if (entity.targetPosition == null || entity.position.distanceTo(entity.targetPosition!!) < 50f || random.nextFloat() < 0.01f) {
+            val angle = random.nextFloat() * 6.28318f
+            val dist = 200f + random.nextFloat() * 300f
+            entity.targetPosition = entity.position + Vec2(cos(angle), sin(angle)) * dist
+        }
+        moveTowardsTarget(entity, deltaTime, 1f)
+    }
+    
+    fun updateFleeAI(entity: Entity, deltaTime: Float, player: Entity?) {
+        player?.let { p ->
+            val dist = entity.position.distanceTo(p.position)
+            if (dist < 300f) {
+                val fleeDir = (entity.position - p.position).normalized()
+                entity.targetPosition = entity.position + fleeDir * 400f
+            } else if (entity.targetPosition == null || entity.position.distanceTo(entity.targetPosition!!) < 50f) {
+                val angle = random.nextFloat() * 6.28318f
+                val dist2 = 200f + random.nextFloat() * 300f
+                entity.targetPosition = entity.position + Vec2(cos(angle), sin(angle)) * dist2
+            }
+        }
+        moveTowardsTarget(entity, deltaTime, 1.2f)
+    }
+    
+    fun updateChaseAI(entity: Entity, deltaTime: Float, player: Entity?) {
+        player?.let { p ->
+            val playerTd = tierData[p.tier - 1]
+            val entityTd = tierData[entity.tier - 1]
+            if (entity.tier < p.tier) {
+                entity.targetPosition = p.position
+                moveTowardsTarget(entity, deltaTime, 1.5f)
+            } else {
+                // Wander if not smaller
+                if (entity.targetPosition == null || entity.position.distanceTo(entity.targetPosition!!) < 50f) {
+                    val angle = random.nextFloat() * 6.28318f
+                    val dist = 200f + random.nextFloat() * 300f
+                    entity.targetPosition = entity.position + Vec2(cos(angle), sin(angle)) * dist
+                }
+                moveTowardsTarget(entity, deltaTime, 1f)
+            }
+        }
+    }
+    
+    fun updateAmbushAI(entity: Entity, deltaTime: Float, player: Entity?) {
+        when (entity.state) {
+            "idle" -> {
+                player?.let { p ->
+                    val dist = entity.position.distanceTo(p.position)
+                    if (dist < 400f && entity.tier < p.tier) {
+                        entity.state = "charging"
+                        entity.targetPosition = p.position
+                    } else if (entity.targetPosition == null || entity.position.distanceTo(entity.targetPosition!!) < 50f) {
+                        val angle = random.nextFloat() * 6.28318f
+                        val dist2 = 200f + random.nextFloat() * 300f
+                        entity.targetPosition = entity.position + Vec2(cos(angle), sin(angle)) * dist2
+                    }
+                }
+                moveTowardsTarget(entity, deltaTime, 1f)
+            }
+            "charging" -> {
+                player?.let { p ->
+                    entity.targetPosition = p.position
+                    moveTowardsTarget(entity, deltaTime, 2.5f)
+                    if (entity.position.distanceTo(p.position) < 50f) {
+                        entity.state = "idle"
+                    }
+                }
+            }
+        }
+    }
+    
+    fun updatePatrolAI(entity: Entity, deltaTime: Float) {
+        if (entity.patrolPoints.isEmpty()) {
+            // Generate patrol points
+            val points = mutableListOf<Vec2>()
+            for (i in 0..3) {
+                points.add(Vec2(
+                    random.nextFloat() * worldWidth,
+                    random.nextFloat() * worldHeight
+                ))
+            }
+            entity.patrolPoints = points
+            entity.patrolIndex = 0
+        }
+        
+        val target = entity.patrolPoints[entity.patrolIndex]
+        if (entity.position.distanceTo(target) < 50f) {
+            entity.patrolIndex = (entity.patrolIndex + 1) % entity.patrolPoints.size
+        }
+        entity.targetPosition = entity.patrolPoints[entity.patrolIndex]
+        moveTowardsTarget(entity, deltaTime, 1f)
+    }
+    
+    fun moveTowardsTarget(entity: Entity, deltaTime: Float, speedMult: Float) {
+        entity.targetPosition?.let { target ->
+            val dir = (target - entity.position).normalized()
+            val targetAngle = dir.angle()
+            val turnRate = tierData[entity.tier - 1].turnRate
+            val angleDiff = normalizeAngle(targetAngle - entity.rotation)
+            val maxTurn = turnRate * deltaTime
+            entity.rotation += max(-maxTurn, min(maxTurn, angleDiff))
+            
+            val speed = tierData[entity.tier - 1].speed * speedMult
+            entity.velocity = Vec2(cos(entity.rotation), sin(entity.rotation)) * speed
+        }
+    }
+    
+    fun updateHazard(entity: Entity, deltaTime: Float) {
+        when (entity.hazardType) {
+            HazardType.HOOK -> {
+                if (entity.warningTimer > 0f) {
+                    entity.warningTimer -= deltaTime
+                    if (entity.warningTimer <= 0f) {
+                        // Hook drops
+                        entity.state = "dropping"
+                    }
+                } else if (entity.state == "dropping") {
+                    entity.despawnTimer += deltaTime
+                    if (entity.despawnTimer > 2f) entity.alive = false
+                }
+            }
+            HazardType.JELLYFISH -> {
+                // Slow drift
+                entity.velocity *= 0.98f
+                if (entity.velocity.length() < 5f) {
+                    val angle = random.nextFloat() * 6.28318f
+                    entity.velocity = Vec2(cos(angle), sin(angle)) * 20f
+                }
+            }
+        }
+    }
+    
+    fun spawnEntity() {
+        // Weighted by player tier
+        val validSpecies = speciesData.filter { tier >= it.minTier && tier <= it.maxTier }
+        if (validSpecies.isEmpty()) return
+        
+        val weights = validSpecies.map { (tier - it.minTier + 1).toFloat() }
+        val totalWeight = weights.sum()
+        var r = random.nextFloat() * totalWeight
+        var selectedSpecies = validSpecies[0]
+        for (i in validSpecies.indices) {
+            r -= weights[i]
+            if (r <= 0f) {
+                selectedSpecies = validSpecies[i]
+                break
+            }
+        }
+        
+        // Spawn at random edge ±45°
+        val edge = random.nextInt(4)
+        val margin = 100f
+        var spawnPos: Vec2
+        var spawnAngle: Float
+        
+        when (edge) {
+            0 -> { // Left
+                spawnPos = Vec2(-margin, random.nextFloat() * worldHeight)
+                spawnAngle = (random.nextFloat() - 0.5f) * 1.57f // ±45°
+            }
+            1 -> { // Right
+                spawnPos = Vec2(worldWidth + margin, random.nextFloat() * worldHeight)
+                spawnAngle = 3.14159f + (random.nextFloat() - 0.5f) * 1.57f
+            }
+            2 -> { // Top
+                spawnPos = Vec2(random.nextFloat() * worldWidth, -margin)
+                spawnAngle = 1.57f + (random.nextFloat() - 0.5f) * 1.57f
+            }
+            else -> { // Bottom
+                spawnPos = Vec2(random.nextFloat() * worldWidth, worldHeight + margin)
+                spawnAngle = -1.57f + (random.nextFloat() - 0.5f) * 1.57f
+            }
+        }
+        
+        val sizeVariant = random.nextInt(3)
+        val size = selectedSpecies.baseSize * (1f + sizeVariant * 0.3f)
+        val entityTier = max(1, min(12, selectedSpecies.minTier + random.nextInt(selectedSpecies.maxTier - selectedSpecies.minTier + 1)))
+        
+        val entity = Entity(
+            id = nextEntityId++,
+            position = spawnPos,
+            velocity = Vec2(cos(spawnAngle), sin(spawnAngle)) * tierData[entityTier - 1].speed,
+            rotation = spawnAngle,
+            tier = entityTier,
+            species = selectedSpecies.species,
+            isPlayer = false,
+            isHazard = false,
+            hazardType = null,
+            health = 1,
+            maxHealth = 1
+        )
+        entities.add(entity)
+        
+        // Occasionally spawn hazard
+        if (random.nextFloat() < 0.05f) {
+            spawnHazard()
+        }
+    }
+    
+    fun spawnHazard() {
+        val hazardType = if (random.nextBoolean()) HazardType.HOOK else HazardType.JELLYFISH
+        val edge = random.nextInt(4)
+        val margin = 100f
+        var spawnPos: Vec2
+        
+        when (edge) {
+            0 -> spawnPos = Vec2(-margin, random.nextFloat() * worldHeight)
+            1 -> spawnPos = Vec2(worldWidth + margin, random.nextFloat() * worldHeight)
+            2 -> spawnPos = Vec2(random.nextFloat() * worldWidth, -margin)
+            else -> spawnPos = Vec2(random.nextFloat() * worldWidth, worldHeight + margin)
+        }
+        
+        if (hazardType == HazardType.HOOK) {
+            // Hook spawns above player
+            playerEntity?.let { p ->
+                spawnPos = Vec2(p.position.x + (random.nextFloat() - 0.5f) * 500f, -200f)
+            }
+            val entity = Entity(
+                id = nextEntityId++,
+                position = spawnPos,
+                velocity = Vec2(0f, 0f),
+                rotation = -1.57f,
+                tier = 1,
+                species = null,
+                isPlayer = false,
+                isHazard = true,
+                hazardType = HazardType.HOOK,
+                health = 1,
+                maxHealth = 1,
+                warningTimer = 3f,
+                state = "warning"
+            )
+            entities.add(entity)
+        } else {
+            val entity = Entity(
+                id = nextEntityId++,
+                position = spawnPos,
+                velocity = Vec2(0f, 0f),
+                rotation = random.nextFloat() * 6.28318f,
+                tier = 1,
+                species = null,
+                isPlayer = false,
+                isHazard = true,
+                hazardType = HazardType.JELLYFISH,
+                health = 1,
+                maxHealth = 1
+            )
+            entities.add(entity)
+        }
+    }
+    
+    fun checkCollisions() {
+        val player = playerEntity ?: return
+        if (player.invincibilityTimer > 0f) return
+        
+        for (entity in entities) {
+            if (!entity.alive || entity.isPlayer || entity.id == player.id) continue
+            
+            val playerRadius = tierData[player.tier - 1].size / 2f
+            var entityRadius: Float
+            if (entity.isHazard) {
+                entityRadius = if (entity.hazardType == HazardType.HOOK) 48f else 32f
+            } else {
+                val speciesInfo = entity.species?.let { s -> speciesData.find { it.species == s } }
+                entityRadius = speciesInfo?.baseSize?.times(1f + (entity.tier % 3) * 0.3f) ?: 24f
+                entityRadius /= 2f
+            }
+            
+            if (player.position.distanceTo(entity.position) < playerRadius + entityRadius) {
+                handleCollision(player, entity)
+            }
+        }
+    }
+    
+    fun handleCollision(player: Entity, entity: Entity) {
+        if (entity.isHazard) {
+            when (entity.hazardType) {
+                HazardType.HOOK -> {
+                    if (entity.state == "dropping") {
+                        // Instant death
+                        player.health = 0
+                        gameOver()
+                    }
+                }
+                HazardType.JELLYFISH -> {
+                    player.health = max(0, player.health - 1)
+                    player.invincibilityTimer = 0.5f
+                    health = player.health
+                    val knockbackDir = (player.position - entity.position).normalized()
+                    player.knockbackVelocity = knockbackDir * 200f
+                    vibrate(VibrationPattern.EAT_TIERUP)
+                    if (player.health <= 0) gameOver()
+                }
+            }
+        } else {
+            // Fish collision
+            val entityTier = entity.tier
+            if (entityTier < player.tier) {
+                // Eat
+                eatFish(entity)
+            } else if (entityTier > player.tier) {
+                // Hurt
+                player.health = max(0, player.health - 1)
+                player.invincibilityTimer = 0.5f
+                health = player.health
+                val knockbackDir = (player.position - entity.position).normalized()
+                player.knockbackVelocity = knockbackDir * 200f
+                vibrate(VibrationPattern.EAT_TIERUP)
+                if (player.health <= 0) gameOver()
+            }
+            // Same tier: bounce off (handled by physics)
+        }
+    }
+    
+    fun eatFish(entity: Entity) {
+        entity.alive = false
+        fishEaten++
+        
+        val speciesInfo = entity.species?.let { s -> speciesData.find { it.species == s } }
+        val baseScore = speciesInfo?.baseScore ?: 10
+        val preyTier = entity.tier
+        val scoreGain = (baseScore * (playerEntity?.tier ?: 1) / max(1, preyTier)).toInt()
+        score += scoreGain
+        
+        hunger = min(100f, hunger + 15f)
+        
+        vibrate(VibrationPattern.EAT_TIERUP)
+    }
+    
+    fun checkTierUp() {
+        val player = playerEntity ?: return
+        val scoreThresholds = intArrayOf(0, 100, 300, 600, 1000, 1500, 2200, 3000, 4000, 5500, 7500, 10000)
+        while (tier < 12 && score >= scoreThresholds[tier]) {
+            tier++
+            player.tier = tier
+            vibrate(VibrationPattern.EAT_TIERUP)
+        }
+    }
+    
+    fun gameOver() {
+        mode = GameMode.GAME_OVER
+        saveHighScore()
+        vibrate(VibrationPattern.DEATH)
+    }
+    
+    fun worldToScreen(worldPos: Vec2): Vec2 {
+        return Vec2(
+            worldPos.x - cameraPosition.x + screenWidth / 2f,
+            worldPos.y - cameraPosition.y + screenHeight / 2f
+        )
+    }
+    
+    fun screenToWorld(screenPos: Vec2): Vec2 {
+        return Vec2(
+            screenPos.x + cameraPosition.x - screenWidth / 2f,
+            screenPos.y + cameraPosition.y - screenHeight / 2f
+        )
+    }
 }
 
-class Player extends FishBase {
-    constructor(x, y) { super(x, y, 1, 'player', {}); this.invincible = false; this.color = '#00F5D4'; }
-    update(delta) { if (!GameState.gameRunning) return; const input = InputManager.getMoveVector(); if (input.x !== 0 || input.y !== 0) { const targetX = this.x + input.x * 100; const targetY = this.y + input.y * 100; this.moveToward(targetX, targetY, delta); } GameState.tickHunger(delta); }
-    applyTier(tier) { this.tier = tier; this.tierData = TierData.getTierData(tier); this.size = this.tierData.size; this.speed = this.tierData.speed; this.turnRate = this.tierData.turnRate; }
-    draw(ctx) { ctx.save(); ctx.translate(this.x, this.y); ctx.rotate(this.rotation); ctx.fillStyle = this.color; ctx.beginPath(); ctx.ellipse(0, 0, this.size/2, this.size/3, 0, 0, Math.PI*2); ctx.fill(); ctx.fillStyle = '#FFF'; ctx.beginPath(); ctx.ellipse(this.size/3, -this.size/6, this.size/8, this.size/10, 0, 0, Math.PI*2); ctx.fill(); ctx.restore(); }
+@Composable
+fun GameScreen() {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    
+    val engine = remember { GameEngine.getInstance(context) }
+    val gameMode by remember { mutableStateOf(GameMode.MENU) }
+    val showSettings by remember { mutableStateOf(false) }
+    val showPause by remember { mutableStateOf(false) }
+    val showGameOver by remember { mutableStateOf(false) }
+    val showNewHighScore by remember { mutableStateOf(false) }
+    val gameOverCountdown by remember { mutableStateOf(5f) }
+    
+    // Sync engine mode with UI state
+    LaunchedEffect(engine.mode) {
+        gameMode = engine.mode
+    }
+    
+    // Game loop
+    LaunchedEffect(Unit) {
+        var lastTime = System.nanoTime()
+        while (true) {
+            val now = System.nanoTime()
+            val deltaTime = min((now - lastTime) / 1_000_000_000f, 0.05f) // Cap at 50ms
+            lastTime = now
+            
+            if (engine.mode == GameMode.PLAYING) {
+                engine.update(deltaTime)
+                engine.checkCollisions()
+            }
+            
+            // Update UI state from engine
+            gameMode = engine.mode
+            
+            if (engine.mode == GameMode.GAME_OVER && !showGameOver) {
+                showGameOver = true
+                gameOverCountdown = 5f
+            }
+            
+            if (showGameOver && gameOverCountdown > 0f) {
+                gameOverCountdown -= deltaTime
+                if (gameOverCountdown <= 0f) {
+                    engine.goToMenu()
+                    showGameOver = false
+                }
+            }
+            
+            // Check for new high score
+            if (engine.mode == GameMode.GAME_OVER && engine.score > engine.highScore && !showNewHighScore) {
+                showNewHighScore = true
+            }
+            
+            delay(8) // ~120 FPS target
+        }
+    }
+    
+    // Update screen dimensions
+    LaunchedEffect(view) {
+        view.doOnPreDraw {
+            val width = view.width.toFloat()
+            val height = view.height.toFloat()
+            if (width > 0 && height > 0) {
+                val safeArea = Rect(0f, 0f, width, height)
+                // Try to get actual safe area
+                try {
+                    val insets = ViewCompat.getRootWindowInsets(view)
+                    if (insets != null) {
+                        safeArea.left = insets.getInsets(WindowInsetsCompat.Type.systemBars()).left.toFloat()
+                        safeArea.top = insets.getInsets(WindowInsetsCompat.Type.systemBars()).top.toFloat()
+                        safeArea.right = width - insets.getInsets(WindowInsetsCompat.Type.systemBars()).right.toFloat()
+                        safeArea.bottom = height - insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom.toFloat()
+                    }
+                } catch (e: Exception) {}
+                engine.updateScreenDimensions(width, height, safeArea)
+            }
+        }
+    }
+    
+    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0A1628))) {
+        // Game Canvas
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawBackground(engine)
+            if (engine.mode == GameMode.PLAYING || engine.mode == GameMode.PAUSED) {
+                drawEntities(engine)
+                drawHUD(engine)
+                drawVirtualJoystick(engine)
+            }
+        }
+        
+        // Touch handling for virtual joystick and tap-to-move
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInteropFilter { event ->
+                    handleTouchEvent(engine, event, density)
+                    true
+                }
+        )
+        
+        // Overlays
+        when (gameMode) {
+            GameMode.MENU -> MainMenuOverlay(engine, onStart = { engine.startNewGame() })
+            GameMode.SETTINGS -> SettingsOverlay(engine, onClose = { engine.closeSettings() })
+            GameMode.PAUSED -> PauseOverlay(engine, onResume = { engine.resume() }, onRestart = { engine.restart() }, onSettings = { engine.openSettings() }, onMenu = { engine.goToMenu() })
+            GameMode.GAME_OVER -> GameOverOverlay(engine, onPlayAgain = { engine.restart(); showGameOver = false; showNewHighScore = false }, onMenu = { engine.goToMenu(); showGameOver = false; showNewHighScore = false }, showNewHighScore = showNewHighScore)
+        }
+    }
 }
 
-class Fish extends FishBase {
-    constructor(x, y, tier, speciesName, speciesData) { super(x, y, tier, speciesName, speciesData); this.color = speciesData.color; this.behaviorTimer = 0; this.patrolPoints = []; this.generatePatrol(); }
-    generatePatrol() { for (let i=0; i<4; i++) { this.patrolPoints.push({x: Math.random()*11200, y: Math.random()*7008}); } this.patrolIndex = 0; }
-    update(delta, playerX, playerY) { if (!this.alive) return; this.behaviorTimer -= delta; const dx = playerX - this.x; const dy = playerY - this.y; const dist = Math.hypot(dx, dy); let targetX = this.x, targetY = this.y; switch(this.speciesData.behavior) { case 'wander': if (this.behaviorTimer <= 0) { targetX = this.x + (Math.random()-0.5)*500; targetY = this.y + (Math.random()-0.5)*500; this.behaviorTimer = 2+Math.random()*3; } break; case 'flee': if (dist < 400) { targetX = this.x - dx/dist*300; targetY = this.y - dy/dist*300; } else if (this.behaviorTimer <= 0) { targetX = this.x + (Math.random()-0.5)*500; targetY = this.y + (Math.random()-0.5)*500; this.behaviorTimer = 2+Math.random()*3; } break; case 'chase': if (this.tier > GameState.tier && dist < 500) { targetX = playerX; targetY = playerY; } else if (this.behaviorTimer <= 0) { targetX = this.x + (Math.random()-0.5)*500; targetY = this.y + (Math.random()-0.5)*500; this.behaviorTimer = 3+Math.random()*4; } break; case 'ambush': if (dist < 300 && this.tier >= GameState.tier) { targetX = playerX; targetY = playerY; this.speed = this.tierData.speed * 1.5; } else { this.speed = this.tierData.speed; if (this.behaviorTimer <= 0) { targetX = this.x + (Math.random()-0.5)*200; targetY = this.y + (Math.random()-0.5)*200; this.behaviorTimer = 4+Math.random()*5; } } break; case 'patrol': targetX = this.patrolPoints[this.patrolIndex].x; targetY = this.patrolPoints[this.patrolIndex].y; if (dist < 400 && this.tier > GameState.tier) { targetX = playerX; targetY = playerY; } if (Math.hypot(this.x-targetX, this.y-targetY) < 100) { this.patrolIndex = (this.patrolIndex+1)%this.patrolPoints.length; } break; } this.moveToward(targetX, targetY, delta); this.despawnCheck(); }
-    draw(ctx) { ctx.save(); ctx.translate(this.x, this.y); ctx.rotate(this.rotation); ctx.fillStyle = this.color; ctx.beginPath(); ctx.ellipse(0, 0, this.size/2, this.size/3, 0, 0, Math.PI*2); ctx.fill(); ctx.restore(); }
+fun handleTouchEvent(engine: GameEngine, event: MotionEvent, density: androidx.compose.ui.platform.LocalDensity): Boolean {
+    val action = event.actionMasked
+    val pointerIndex = event.actionIndex
+    val pointerId = event.getPointerId(pointerIndex)
+    val x = event.getX(pointerIndex)
+    val y = event.getY(pointerIndex)
+    
+    val leftThird = engine.screenWidth / 3f
+    
+    when (action) {
+        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+            if (engine.joystickMode == JoystickMode.VIRTUAL && x < leftThird && engine.mode == GameMode.PLAYING) {
+                engine.joystickActive = true
+                engine.joystickBasePos = Vec2(x, y)
+                engine.joystickStickPos = Vec2(x, y)
+                engine.joystickVisible = true
+                engine.joystickFadeAlpha = 1f
+                return true
+            } else if (engine.joystickMode == JoystickMode.TAP_TO_MOVE && engine.mode == GameMode.PLAYING) {
+                val worldPos = engine.screenToWorld(Vec2(x, y))
+                engine.tapToMoveTarget = worldPos
+                engine.tapIndicatorTimer = 0.3f
+                return true
+            }
+        }
+        MotionEvent.ACTION_MOVE -> {
+            if (engine.joystickActive && engine.joystickMode == JoystickMode.VIRTUAL) {
+                val dx = x - engine.joystickBasePos.x
+                val dy = y - engine.joystickBasePos.y
+                val dist = sqrt(dx * dx + dy * dy)
+                if (dist > engine.joystickRadius) {
+                    val angle = atan2(dy, dx)
+                    engine.joystickStickPos = engine.joystickBasePos + Vec2(cos(angle), sin(angle)) * engine.joystickRadius
+                } else {
+                    engine.joystickStickPos = Vec2(x, y)
+                }
+                
+                val stickVec = engine.joystickStickPos - engine.joystickBasePos
+                val stickDist = stickVec.length()
+                if (stickDist > engine.joystickRadius * engine.joystickDeadZone) {
+                    engine.joystickVector = (stickVec / stickDist) * min(1f, stickDist / engine.joystickRadius)
+                } else {
+                    engine.joystickVector = Vec2(0f, 0f)
+                }
+                return true
+            }
+        }
+        MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
+            if (engine.joystickActive && engine.joystickMode == JoystickMode.VIRTUAL) {
+                engine.joystickActive = false
+                engine.joystickVector = Vec2(0f, 0f)
+                engine.joystickFadeAlpha = 0f
+                return true
+            }
+        }
+    }
+    return false
 }
 
-class Hook {
-    constructor(x) { this.x = x; this.y = -100; this.state = 'warning'; this.timer = 3; this.width = 8; this.color = '#FF6B6B'; }
-    update(delta, playerX, playerY) { if (this.state === 'warning') { this.timer -= delta; if (this.timer <= 0) this.state = 'strike'; } else if (this.state === 'strike') { this.y += 2000 * delta; if (this.y > 7108) this.alive = false; const dx = Math.abs(playerX - this.x); if (dx < this.width/2 + Player.size/2 && this.y > Player.y - Player.size/2 && this.y < Player.y + Player.size/2) { GameState.takeDamage(); InputManager.vibrateDeath(); } } }
-    draw(ctx) { ctx.save(); ctx.strokeStyle = this.state === 'warning' ? 'rgba(255,107,107,0.5)' : '#FF6B6B'; ctx.lineWidth = this.width; ctx.beginPath(); ctx.moveTo(this.x, this.y); ctx.lineTo(this.x, this.y + (this.state==='warning'?200:7000)); ctx.stroke(); ctx.restore(); }
+fun drawBackground(engine: GameEngine) {
+    val drawContext = drawContext
+    val canvas = drawContext.canvas
+    val size = drawContext.size
+    
+    // Deep ocean background
+    drawRect(Color(0xFF0A1628), size = size)
+    
+    // Parallax layers (simplified as colored bands)
+    for (i in 0..2) {
+        val alpha = when (i) { 0 -> 0.3f; 1 -> 0.5f; else -> 0.7f }
+        val color = when (i) {
+            0 -> Color(0xFF143C6E) // Mid Water
+            1 -> Color(0xFF1E88A8) // Shallow Teal
+            else -> Color(0xFF0A1628)
+        }
+        val offset = (engine.parallaxOffsets[i] % size.width).toFloat()
+        drawRect(color.copy(alpha = alpha), size = size, topLeft = androidx.compose.ui.geometry.Offset(offset - size.width, 0f))
+        drawRect(color.copy(alpha = alpha), size = size, topLeft = androidx.compose.ui.geometry.Offset(offset, 0f))
+        drawRect(color.copy(alpha = alpha), size = size, topLeft = androidx.compose.ui.geometry.Offset(offset + size.width, 0f))
+    }
+    
+    // World bounds indicator (subtle grid)
+    val gridColor = Color.White.copy(alpha = 0.02f)
+    val gridSpacing = 500f
+    val camX = engine.cameraPosition.x
+    val camY = engine.cameraPosition.y
+    val halfW = size.width / 2f
+    val halfH = size.height / 2f
+    
+    val startX = ((camX - halfW) / gridSpacing).floorToInt() * gridSpacing
+    val endX = ((camX + halfW) / gridSpacing).ceilToInt() * gridSpacing
+    val startY = ((camY - halfH) / gridSpacing).floorToInt() * gridSpacing
+    val endY = ((camY + halfH) / gridSpacing).ceilToInt() * gridSpacing
+    
+    for (gx in (startX..endX).step(gridSpacing.toInt())) {
+        val sx = gx - camX + halfW
+        drawRect(gridColor, size = androidx.compose.ui.unit.Size(1f, size.height), topLeft = androidx.compose.ui.geometry.Offset(sx, 0f))
+    }
+    for (gy in (startY..endY).step(gridSpacing.toInt())) {
+        val sy = gy - camY + halfH
+        drawRect(gridColor, size = androidx.compose.ui.unit.Size(size.width, 1f), topLeft = androidx.compose.ui.geometry.Offset(0f, sy))
+    }
 }
 
-class Jellyfish {
-    constructor(x, y) { this.x = x; this.y = y; this.size = 60; this.color = '#FF6B6B80'; this.driftX = (Math.random()-0.5)*20; this.driftY = (Math.random()-0.5)*20; this.pulse = 0; this.alive = true; }
-    update(delta, playerX, playerY) { this.x += this.driftX * delta; this.y += this.driftY * delta; this.pulse += delta * 2; this.size = 50 + Math.sin(this.pulse)*10; const dx = playerX - this.x; const dy = playerY - this.y; const dist = Math.hypot(dx, dy); if (dist < this.size/2 + Player.size/2) { GameState.takeDamage(); const knockback = 200; Player.x += (dx/dist) * knockback; Player.y += (dy/dist) * knockback; InputManager.vibrateDeath(); } }
-    draw(ctx) { ctx.save(); ctx.translate(this.x, this.y); ctx.fillStyle = this.color; ctx.beginPath(); ctx.ellipse(0, 0, this.size/2, this.size/3, 0, 0, Math.PI*2); ctx.fill(); for (let i=0; i<4; i++) { const angle = (i/4)*Math.PI*2 + this.pulse; const len = this.size*0.8; ctx.strokeStyle = this.color; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(0,0); ctx.lineTo(Math.cos(angle)*len, Math.sin(angle)*len); ctx.stroke(); } ctx.restore(); }
+fun drawEntities(engine: GameEngine) {
+    val player = engine.playerEntity ?: return
+    
+    // Sort entities by Y for proper layering
+    val sortedEntities = engine.entities.sortedBy { it.position.y }
+    
+    for (entity in sortedEntities) {
+        if (!entity.alive) continue
+        
+        val screenPos = engine.worldToScreen(entity.position)
+        val isPlayer = entity.isPlayer
+        
+        // Skip if off-screen (with margin)
+        val margin = 100f
+        if (screenPos.x < -margin || screenPos.x > engine.screenWidth + margin ||
+            screenPos.y < -margin || screenPos.y > engine.screenHeight + margin) continue
+        
+        val td = engine.tierData[entity.tier - 1]
+        val radius = td.size / 2f
+        
+        translate(screenPos.x, screenPos.y) {
+            rotate(entity.rotation) {
+                // Invincibility flash
+                val flashAlpha = if (entity.invincibilityTimer > 0f) {
+                    (entity.invincibilityTimer * 10f) % 1f
+                } else 0f
+                
+                val bodyColor = if (isPlayer) td.color else {
+                    entity.species?.let { s ->
+                        engine.speciesData.find { it.species == s }?.color ?: Color.White
+                    } ?: Color.White
+                }
+                
+                if (entity.isHazard) {
+                    drawHazard(entity, radius)
+                } else {
+                    // Fish body
+                    drawCircle(
+                        color = if (flashAlpha > 0.5f) Color.White else bodyColor,
+                        radius = radius
+                    )
+                    
+                    // Fish tail
+                    drawCircle(
+                        color = if (flashAlpha > 0.5f) Color.White else bodyColor.copy(alpha = 0.8f),
+                        radius = radius * 0.6f,
+                        center = androidx.compose.ui.geometry.Offset(-radius * 0.8f, 0f)
+                    )
+                    
+                    // Fish eye (for player)
+                    if (isPlayer) {
+                        drawCircle(
+                            color = Color.White,
+                            radius = radius * 0.15f,
+                            center = androidx.compose.ui.geometry.Offset(radius * 0.3f, -radius * 0.2f)
+                        )
+                        drawCircle(
+                            color = Color.Black,
+                            radius = radius * 0.07f,
+                            center = androidx.compose.ui.geometry.Offset(radius * 0.3f, -radius * 0.2f)
+                        )
+                    }
+                }
+                
+                // Tier indicator for AI fish
+                if (!isPlayer && !entity.isHazard) {
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.5f),
+                        radius = radius * 0.3f,
+                        center = androidx.compose.ui.geometry.Offset(0f, -radius * 0.8f)
+                    )
+                    // Could draw tier number here
+                }
+            }
+        }
+    }
 }
 
-const HUD = {
-    updateScore(value) { document.getElementById('score-label').textContent = value.toLocaleString(); },
-    updateHunger(pct) { const fill = document.getElementById('hunger-bar-fill'); fill.style.width = pct + '%'; fill.classList.toggle('low', pct <= 20); },
-    updateTier(tier) { const icon = document.getElementById('tier-icon'); icon.classList.add('pop'); setTimeout(() => icon.classList.remove('pop'), 200); },
-    updateHP(hp) { for (let i=1; i<=3; i++) { const heart = document.getElementById('heart-'+i); heart.classList.toggle('full', i <= hp); heart.classList.toggle('empty', i > hp); heart.classList.remove('shatter', 'blink'); } if (GameState.invincible) { document.querySelectorAll('.heart.full').forEach(h => h.classList.add('blink')); } else { document.querySelectorAll('.heart.full').forEach(h => h.classList.remove('blink')); } }
-};
+fun drawHazard(entity: Entity, radius: Float) {
+    when (entity.hazardType) {
+        HazardType.HOOK -> {
+            val warning = entity.state == "warning"
+            val color = if (warning) Color(0xFFFF3333).copy(alpha = 0.4f) else Color(0xFF636E72)
+            // Hook line
+            drawRect(
+                color = color,
+                size = androidx.compose.ui.unit.Size(4f, radius * 10f),
+                topLeft = androidx.compose.ui.geometry.Offset(-2f, -radius * 5f)
+            )
+            // Hook curve
+            drawCircle(
+                color = color,
+                radius = radius * 0.5f,
+                center = androidx.compose.ui.geometry.Offset(0f, radius * 5f)
+            )
+        }
+        HazardType.JELLYFISH -> {
+            // Bell
+            drawCircle(
+                color = Color(0xFFA29BFE).copy(alpha = 0.7f),
+                radius = radius
+            )
+            // Tentacles
+            for (i in 0..3) {
+                val angle = (i * 1.57f) + (entity.despawnTimer * 2f % 1.57f)
+                val length = radius * 2f
+                // Simplified tentacle as line
+            }
+        }
+    }
+}
 
-const VirtualJoystick = {
-    base: document.getElementById('joystick-base'), stick: document.getElementById('joystick-stick'), active: false, startPos: {x:0,y:0}, deadZone: 0.15,
-    init() { this.base.addEventListener('touchstart', e => this.onTouchStart(e), {passive:false}); this.base.addEventListener('touchmove', e => this.onTouchMove(e), {passive:false}); this.base.addEventListener('touchend', e => this.onTouchEnd(e)); document.addEventListener('touchstart', e => this.onGlobalTouchStart(e), {passive:true}); window.addEventListener('gamepadconnected', () => { InputManager.gamepadConnected = true; this.hide(); }); window.addEventListener('gamepaddisconnected', () => { InputManager.gamepadConnected = false; }); },
-    onGlobalTouchStart(e) { if (InputManager.controlMode !== 0 || InputManager.gamepadConnected) return; const touch = e.touches[0]; if (touch.clientX < window.innerWidth/3) { this.show(touch.clientX, touch.clientY); } },
-    show(x, y) { this.active = true; this.startPos = {x, y}; this.base.style.left = (x - this.base.offsetWidth/2) + 'px'; this.base.style.bottom = (window.innerHeight - y - this.base.offsetHeight/2) + 'px'; this.base.classList.add('visible'); },
-    hide() { this.active = false; this.base.classList.remove('visible'); this.stick.style.transform = 'translate(-50%, -50%)'; InputManager.directionChanged({x:0,y:0}); },
-    onTouchStart(e) { e.preventDefault(); const touch = e.touches[0]; this.startPos = {x: touch.clientX, y: touch.clientY}; },
-    onTouchMove(e) { if (!this.active) return; e.preventDefault(); const touch = e.touches[0]; let dx = touch.clientX - this.startPos.x; let dy = touch.clientY - this.startPos.y; const maxRadius = this.base.offsetWidth/2 * 0.85; const dist = Math.hypot(dx, dy); if (dist > maxRadius) { dx = dx/dist * maxRadius; dy = dy/dist * maxRadius; } this.stick.style.transform = \`translate(calc(-50% + \${dx}px), calc(-50% + \${dy}px))\`; if (dist > maxRadius * this.deadZone) { InputManager.directionChanged({x: dx/maxRadius, y: dy/maxRadius}); } else { InputManager.directionChanged({x:0,y:0}); } },
-    onTouchEnd(e) { this.hide(); },
-    updateVisibility() { if (InputManager.controlMode !== 0 || InputManager.gamepadConnected) this.hide(); },
-    getVector() { return InputManager.moveVector; }
-};
+fun drawHUD(engine: GameEngine) {
+    val safeLeft = engine.safeLeft
+    val safeTop = engine.safeTop
+    val safeRight = engine.safeRight
+    val safeBottom = engine.safeBottom
+    val screenWidth = engine.screenWidth
+    val screenHeight = engine.screenHeight
+    
+    translate(safeLeft, safeTop) {
+        // Top HUD Bar
+        val hudWidth = safeRight - safeLeft
+        val hudHeight = 120f * (screenWidth / 2800f)
+        
+        // Background
+        drawRoundRect(
+            color = Color(0xFF0A1628).copy(alpha = 0.6f),
+            size = androidx.compose.ui.unit.Size(hudWidth, hudHeight),
+            cornerRadius = androidx.compose.ui.graphics.drawscope.CornerRadius(16f * (screenWidth / 2800f))
+        )
+        
+        // Score (left)
+        val scoreText = "Score: ${engine.score}"
+        // Note: Text drawing in Canvas is limited, using simple drawRect for now
+        // In a real implementation, use DrawScope.drawText with TextMeasurer
+        
+        // Hunger Bar (center)
+        val barWidth = 300f * (screenWidth / 2800f)
+        val barHeight = 16f * (screenWidth / 2800f)
+        val barX = (hudWidth - barWidth) / 2f
+        val barY = (hudHeight - barHeight) / 2f
+        
+        // Hunger track
+        drawRoundRect(
+            color = Color(0xFF0A1628).copy(alpha = 0.6f),
+            size = androidx.compose.ui.unit.Size(barWidth, barHeight),
+            cornerRadius = androidx.compose.ui.graphics.drawscope.CornerRadius(barHeight / 2f),
+            topLeft = androidx.compose.ui.geometry.Offset(barX, barY)
+        )
+        
+        // Hunger fill
+        val hungerPct = engine.hunger / 100f
+        val fillColor = if (hungerPct > 0.25f) Color(0xFF4ECDC4) else Color(0xFFFF6B6B)
+        drawRoundRect(
+            color = fillColor,
+            size = androidx.compose.ui.unit.Size(barWidth * hungerPct, barHeight),
+            cornerRadius = androidx.compose.ui.graphics.drawscope.CornerRadius(barHeight / 2f),
+            topLeft = androidx.compose.ui.geometry.Offset(barX, barY)
+        )
+        
+        // Tier Icon (left of hunger bar)
+        val tierIconSize = 48f * (screenWidth / 2800f)
+        val tierIconX = barX - tierIconSize - 16f * (screenWidth / 2800f)
+        val tierIconY = (hudHeight - tierIconSize) / 2f
+        val td = engine.tierData[engine.tier - 1]
+        drawCircle(
+            color = td.color,
+            radius = tierIconSize / 2f,
+            center = androidx.compose.ui.geometry.Offset(tierIconX + tierIconSize / 2f, tierIconY + tierIconSize / 2f)
+        )
+        
+        // Pause Button (right)
+        val pauseBtnSize = 96f * (screenWidth / 2800f)
+        val pauseBtnX = hudWidth - pauseBtnSize - 16f * (screenWidth / 2800f)
+        val pauseBtnY = (hudHeight - pauseBtnSize) / 2f
+        drawRoundRect(
+            color = Color.Black.copy(alpha = 0.4f),
+            size = androidx.compose.ui.unit.Size(pauseBtnSize, pauseBtnSize),
+            cornerRadius = androidx.compose.ui.graphics.drawscope.CornerRadius(pauseBtnSize / 2f),
+            topLeft = androidx.compose.ui.geometry.Offset(pauseBtnX, pauseBtnY)
+        )
+        // Pause icon (two bars)
+        val iconW = pauseBtnSize * 0.15f
+        val iconH = pauseBtnSize * 0.5f
+        val iconGap = pauseBtnSize * 0.1f
+        val iconX = pauseBtnX + (pauseBtnSize - iconW * 2 - iconGap) / 2f
+        val iconY = pauseBtnY + (pauseBtnSize - iconH) / 2f
+        drawRect(color = Color.White, size = androidx.compose.ui.unit.Size(iconW, iconH), topLeft = androidx.compose.ui.geometry.Offset(iconX, iconY))
+        drawRect(color = Color.White, size = androidx.compose.ui.unit.Size(iconW, iconH), topLeft = androidx.compose.ui.geometry.Offset(iconX + iconW + iconGap, iconY))
+    }
+    
+    // Health hearts (bottom left)
+    val heartSize = 32f * (screenWidth / 2800f)
+    val heartY = screenHeight - safeBottom - heartSize - 16f
+    for (i in 0 until engine.maxHealth) {
+        val heartX = safeLeft + 16f + i * (heartSize + 8f)
+        val heartColor = if (i < engine.health) Color(0xFFFF6B6B) else Color(0xFF333333)
+        drawCircle(
+            color = heartColor,
+            radius = heartSize / 2f,
+            center = androidx.compose.ui.geometry.Offset(heartX + heartSize / 2f, heartY + heartSize / 2f)
+        )
+    }
+}
 
-const PauseOverlay = {
-    el: document.getElementById('pause-overlay'),
-    show() { GameState.paused = true; this.el.classList.remove('hidden'); document.getElementById('resume-btn').focus(); },
-    hide() { GameState.paused = false; this.el.classList.add('hidden'); },
-    onResumePressed() { this.hide(); },
-    onRestartPressed() { Gameplay.restart(); },
-    onSettingsPressed() { this.hide(); SettingsOverlay.show(); },
-    onMenuPressed() { if (confirm('Return to Main Menu?')) { this.hide(); Gameplay.stop(); MainMenu.show(); } }
-};
+fun drawVirtualJoystick(engine: GameEngine) {
+    if (!engine.joystickVisible || engine.joystickFadeAlpha <= 0f) return
+    if (engine.gamepadConnected) return
+    if (engine.joystickMode == JoystickMode.TAP_TO_MOVE) return
+    
+    val alpha = engine.joystickFadeAlpha
+    val baseRadius = engine.joystickRadius
+    val stickRadius = baseRadius / 2f
+    
+    translate(engine.joystickBasePos.x, engine.joystickBasePos.y) {
+        // Base
+        drawCircle(
+            color = Color.Black.copy(alpha = 0.3f * alpha),
+            radius = baseRadius
+        )
+        // Stick
+        val stickOffset = engine.joystickStickPos - engine.joystickBasePos
+        translate(stickOffset.x, stickOffset.y) {
+            drawCircle(
+                color = Color.White.copy(alpha = 0.9f * alpha),
+                radius = stickRadius
+            )
+        }
+        // Dead zone indicator
+        drawCircle(
+            color = Color.White.copy(alpha = 0.1f * alpha),
+            radius = baseRadius * engine.joystickDeadZone,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2f * alpha)
+        )
+    }
+}
 
-const SettingsOverlay = {
-    el: document.getElementById('settings-overlay'),
-    show() { this.el.classList.remove('hidden'); this.loadValues(); document.getElementById('settings-close').focus(); },
-    hide() { this.el.classList.add('hidden'); Settings.save(); PauseOverlay.show(); },
-    loadValues() { document.getElementById('music-slider').value = Math.round((AudioServer.musicVolume + 20) * 5); document.getElementById('music-value').textContent = document.getElementById('music-slider').value + '%'; document.getElementById('sfx-slider').value = Math.round((AudioServer.sfxVolume + 20) * 5); document.getElementById('sfx-value').textContent = document.getElementById('sfx-slider').value + '%'; document.getElementById('haptics-switch').checked = InputManager.hapticsEnabled; document.getElementById('joystick-radio').checked = InputManager.controlMode === 0; document.getElementById('tap-radio').checked = InputManager.controlMode === 1; },
-    onSliderChanged() { const musicVal = parseInt(document.getElementById('music-slider').value); const sfxVal = parseInt(document.getElementById('sfx-slider').value); AudioServer.setMusicVolume((musicVal/5)-20); AudioServer.setSfxVolume((sfxVal/5)-20); document.getElementById('music-value').textContent = musicVal + '%'; document.getElementById('sfx-value').textContent = sfxVal + '%'; },
-    onHapticsToggled() { InputManager.setHapticsEnabled(document.getElementById('haptics-switch').checked); },
-    onControlModeChanged() { const mode = document.getElementById('joystick-radio').checked ? 0 : 1; InputManager.setControlMode(mode); },
-    onResetHighScore() { if (confirm('Reset high score?')) { GameState.resetHighScore(); } }
-};
+@Composable
+fun MainMenuOverlay(engine: GameEngine, onStart: () -> Unit) {
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            // Logo
+            Canvas(modifier = Modifier.size(256.dp)) {
+                val center = androidx.compose.ui.geometry.Offset(128f, 128f)
+                drawCircle(Color(0xFF4ECDC4), radius = 100f, center = center)
+                drawCircle(Color.White, radius = 30f, center = center + androidx.compose.ui.geometry.Offset(20f, -20f))
+                drawCircle(Color.Black, radius = 10f, center = center + androidx.compose.ui.geometry.Offset(25f, -25f))
+            }
+            
+            androidx.compose.foundation.layout.Spacer(modifier = Modifier.padding(32.dp))
+            
+            // High Score Chip
+            Text(
+                text = "Best: ${engine.highScore} • Tier ${engine.highScoreTier}",
+                fontSize = 20.sp,
+                color = Color(0xFFFFD166),
+                fontWeight = FontWeight.Medium
+            )
+            
+            androidx.compose.foundation.layout.Spacer(modifier = Modifier.padding(24.dp))
+            
+            // Play Button
+            Button(
+                onClick = onStart,
+                modifier = Modifier
+                    .fillMaxWidth(0.6f)
+                    .height(56.dp)
+                    .padding(16.dp)
+            ) {
+                Text(text = "Play", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF0A1628))
+            }
+            
+            // Settings Button
+            Button(
+                onClick = { engine.openSettings() },
+                modifier = Modifier
+                    .fillMaxWidth(0.6f)
+                    .height(56.dp)
+                    .padding(16.dp)
+            ) {
+                Text(text = "Settings", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+            }
+            
+            // Credits Button
+            androidx.compose.foundation.layout.Spacer(modifier = Modifier.padding(16.dp))
+            Text(
+                text = "Credits",
+                fontSize = 16.sp,
+                color = Color(0xFF4ECDC4),
+                fontWeight = FontWeight.Medium
+            )
+            
+            androidx.compose.foundation.layout.Spacer(modifier = Modifier.padding(32.dp))
+            
+            Text(
+                text = "Tap-to-move in Settings • Gamepad supported",
+                fontSize = 16.sp,
+                color = Color(0xFFA8C0D0)
+            )
+        }
+    }
+}
 
-const GameOver = {
-    el: document.getElementById('game-over-overlay'),
-    show(finalScore, tier, fishEaten, time) { document.getElementById('final-score').textContent = finalScore.toLocaleString(); document.getElementById('final-tier').textContent = tier; document.getElementById('final-eaten').textContent = fishEaten; const mins = Math.floor(time/60); const secs = Math.floor(time%60); document.getElementById('final-time').textContent = \`\${mins.toString().padStart(2,'0')}:\${secs.toString().padStart(2,'0')}\`; if (finalScore > GameState.highScore) { document.getElementById('highscore-banner').classList.remove('hidden'); } else { document.getElementById('highscore-banner').classList.add('hidden'); } this.el.classList.remove('hidden'); document.getElementById('play-again-btn').focus(); },
-    onPlayAgain() { this.el.classList.add('hidden'); Gameplay.restart(); },
-    onMenu() { this.el.classList.add('hidden'); Gameplay.stop(); MainMenu.show(); }
-};
+@Composable
+fun PauseOverlay(
+    engine: GameEngine,
+    onResume: () -> Unit,
+    onRestart: () -> Unit,
+    onSettings: () -> Unit,
+    onMenu: () -> Unit
+) {
+    Box(
+        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth(0.9f)
+                .fillMaxHeight(0.6f)
+                .padding(24.dp),
+            colors = androidx.compose.material3.CardDefaults.cardColors(
+                containerColor = Color(0xFF0A1628).copy(alpha = 0.95f)
+            )
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(24.dp)
+            ) {
+                Text(text = "Paused", fontSize = 48.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFFD166))
+                
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Button(onClick = onResume, modifier = Modifier.weight(1f).height(56.dp)) {
+                        Text(text = "Resume", fontSize = 22.sp, color = Color(0xFF0A1628))
+                    }
+                    Button(onClick = onRestart, modifier = Modifier.weight(1f).height(56.dp)) {
+                        Text(text = "Restart", fontSize = 22.sp, color = Color.White)
+                    }
+                }
+                
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Button(onClick = onSettings, modifier = Modifier.weight(1f).height(56.dp)) {
+                        Text(text = "Settings", fontSize = 22.sp, color = Color.White)
+                    }
+                    Button(onClick = onMenu, modifier = Modifier.weight(1f).height(56.dp)) {
+                        Text(text = "Main Menu", fontSize = 22.sp, color = Color(0xFFFF6B6B))
+                    }
+                }
+                
+                // Sound toggles
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(text = "Music", fontSize = 20.sp, color = Color.White)
+                        Switch(
+                            checked = engine.musicVolume > 0f,
+                            onCheckedChange = { engine.musicVolume = if (it) 0.8f else 0f },
+                            modifier = Modifier.padding(16.dp)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(text = "SFX", fontSize = 20.sp, color = Color.White)
+                        Switch(
+                            checked = engine.sfxVolume > 0f,
+                            onCheckedChange = { engine.sfxVolume = if (it) 1.0f else 0f },
+                            modifier = Modifier.padding(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
 
-const MainMenu = {
-    el: document.getElementById('main-menu'),
-    show() { GameState.gameRunning = false; this.el.style.display = 'flex'; this.updateHighScore(); document.getElementById('play-btn').focus(); },
-    hide() { this.el.style.display = 'none'; },
-    updateHighScore() { const line = document.getElementById('highscore-line'); if (GameState.highScore > 0) { line.textContent = \`Best: \${GameState.highScore.toLocaleString()} • Tier \${GameState.highTier}\`; } else { line.textContent = 'Best: — • Tier —'; } },
-    onPlay() { this.hide(); Gameplay.start(); },
-    onSettings() { this.hide(); SettingsOverlay.show(); },
-    onQuit() { if (confirm('Quit game?')) { navigator.app.exitApp ? navigator.app.exitApp() : window.close(); } }
-};
+@Composable
+fun SettingsOverlay(engine: GameEngine, onClose: () -> Unit) {
+    var joystickMode by remember { mutableStateOf(engine.joystickMode) }
+    var hapticsEnabled by remember { mutableStateOf(engine.hapticsEnabled) }
+    var musicVolume by remember { mutableStateOf(engine.musicVolume * 100) }
+    var sfxVolume by remember { mutableStateOf(engine.sfxVolume * 100) }
+    
+    Box(
+        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth(0.9f)
+                .fillMaxHeight(0.8f)
+                .padding(24.dp),
+            colors = androidx.compose.material3.CardDefaults.cardColors(
+                containerColor = Color(0xFF0A1628).copy(alpha = 0.95f)
+            )
+        ) {
+            androidx.compose.foundation.layout.Column(
+                modifier = Modifier.fillMaxSize().padding(32.dp),
+                verticalArrangement = Arrangement.spacedBy(24.dp)
+            ) {
+                Text(text = "Settings", fontSize = 48.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFFD166))
+                
+                // Controls Section
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text(text = "Controls", fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF4ECDC4))
+                    
+                    // Joystick Mode
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(text = "Joystick Mode", fontSize = 18.sp, color = Color.White)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            Button(
+                                onClick = { joystickMode = JoystickMode.VIRTUAL },
+                                modifier = Modifier.weight(1f).height(48.dp),
+                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                    containerColor = if (joystickMode == JoystickMode.VIRTUAL) Color(0xFF4ECDC4) else Color(0xFF143C6E)
+                                )
+                            ) {
+                                Text(text = "Virtual Joystick", fontSize = 16.sp, color = if (joystickMode == JoystickMode.VIRTUAL) Color(0xFF0A1628) else Color.White)
+                            }
+                            Button(
+                                onClick = { joystickMode = JoystickMode.TAP_TO_MOVE },
+                                modifier = Modifier.weight(1f).height(48.dp),
+                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                    containerColor = if (joystickMode == JoystickMode.TAP_TO_MOVE) Color(0xFF4ECDC4) else Color(0xFF143C6E)
+                                )
+                            ) {
+                                Text(text = "Tap-to-Move", fontSize = 16.sp, color = if (joystickMode == JoystickMode.TAP_TO_MOVE) Color(0xFF0A1628) else Color.White)
+                            }
+                        }
+                    }
+                    
+                    // Haptics
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(text = "Haptics", fontSize = 18.sp, color = Color.White)
+                        Switch(
+                            checked = hapticsEnabled,
+                            onCheckedChange = { hapticsEnabled = it },
+                            colors = androidx.compose.material3.SwitchDefaults.colors(
+                                thumbColor = Color(0xFF4ECDC4),
+                                trackColor = Color(0xFF4ECDC4).copy(alpha = 0.5f)
+                            )
+                        )
+                    }
+                }
+                
+                // Audio Section
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text(text = "Audio", fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF4ECDC4))
+                    
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(text = "Music Volume: ${musicVolume.toInt()}", fontSize = 18.sp, color = Color.White)
+                        Slider(
+                            value = musicVolume.toFloat(),
+                            onValueChange = { musicVolume = it.roundToInt() },
+                            valueRange = 0f..100f,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = androidx.compose.material3.SliderDefaults.colors(
+                                thumbColor = Color(0xFF4ECDC4),
+                                activeTrackColor = Color(0xFF4ECDC4)
+                            )
+                        )
+                    }
+                    
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(text = "SFX Volume: ${sfxVolume.toInt()}", fontSize = 18.sp, color = Color.White)
+                        Slider(
+                            value = sfxVolume.toFloat(),
+                            onValueChange = { sfxVolume = it.roundToInt() },
+                            valueRange = 0f..100f,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = androidx.compose.material3.SliderDefaults.colors(
+                                thumbColor = Color(0xFF4ECDC4),
+                                activeTrackColor = Color(0xFF4ECDC4)
+                            )
+                        )
+                    }
+                }
+                
+                // Data Section
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text(text = "Data", fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF4ECDC4))
+                    
+                    Button(
+                        onClick = { engine.resetHighScore() },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                            containerColor = Color.Transparent,
+                            contentColor = Color(0xFFFF6B6B)
+                        )
+                    ) {
+                        Text(text = "Reset High Score", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFFF6B6B))
+                    }
+                }
+                
+                // About Section
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(text = "About", fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF4ECDC4))
+                    Text(text = "Fish Growth Game v1.0.0", fontSize = 16.sp, color = Color(0xFFA8C0D0))
+                    Text(text = "Built with Jetpack Compose", fontSize = 16.sp, color = Color(0xFFA8C0D0))
+                }
+                
+                // Close button
+                Button(
+                    onClick = {
+                        engine.joystickMode = joystickMode
+                        engine.hapticsEnabled = hapticsEnabled
+                        engine.musicVolume = musicVolume / 100f
+                        engine.sfxVolume = sfxVolume / 100f
+                        onClose()
+                    },
+                    modifier = Modifier.fillMaxWidth().height(56.dp).padding(top = 16.dp),
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF4ECDC4)
+                    )
+                ) {
+                    Text(text = "Done", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF0A1628))
+                }
+            }
+        }
+    }
+}
 
-const BootScreen = {
-    el: document.getElementById('boot-screen'),
-    show() { this.el.style.display = 'flex'; setTimeout(() => { this.hide(); MainMenu.show(); }, 1500); this.el.addEventListener('click', () => { this.hide(); MainMenu.show(); }, {once:true}); },
-    hide() { this.el.style.display = 'none'; }
-};
-
-const Gameplay = {
-    canvas: document.getElementById('game-canvas'), ctx: null, player: null, hazards: [], animationId: null, lastTime: 0,
-    init() { this.ctx = this.canvas.getContext('2d'); this.resize(); window.addEventListener('resize', () => this.resize()); VirtualJoystick.init(); Settings.load(); GameState.loadHighScore(); },
-    resize() { const dpr = window.devicePixelRatio || 1; this.canvas.width = window.innerWidth * dpr; this.canvas.height = window.innerHeight * dpr; this.canvas.style.width = window.innerWidth + 'px'; this.canvas.style.height = window.innerHeight + 'px'; this.ctx.scale(dpr, dpr); CameraController.limits = {x:0, y:0, w:11200, h:7008}; },
-    start() { GameState.initNewGame(); this.player = new Player(5600, 3504); CameraController.setTarget(this.player); Spawner.start(1); this.hazards = []; this.spawnHazards(); this.lastTime = performance.now(); GameState.gameRunning = true; this.loop(); },
-    restart() { this.stop(); this.start(); },
-    stop() { GameState.gameRunning = false; Spawner.stop(); if (this.animationId) cancelAnimationFrame(this.animationId); GameState.saveHighScore(); },
-    spawnHazards() { setInterval(() => { if (!GameState.gameRunning) return; if (Math.random() < 0.3) { const x = Math.random() * 11200; this.hazards.push(new Hook(x)); } else { const x = Math.random() * 11200; const y = Math.random() * 7008; this.hazards.push(new Jellyfish(x, y)); } }, 5000); },
-    loop(time) { if (!GameState.gameRunning) return; const delta = Math.min((time - this.lastTime) / 1000, 1/30); this.lastTime = time; GameState.time += delta; this.update(delta); this.render(); this.animationId = requestAnimationFrame(t => this.loop(t)); },
-    update(delta) { if (GameState.paused) return; this.player.update(delta); Spawner.update(delta, this.player.x, this.player.y); CameraController.update(); this.hazards = this.hazards.filter(h => h.alive && (h.update(delta, this.player.x, this.player.y), true)); Spawner.activeFish = Spawner.activeFish.filter(f => f.alive); },
-    render() { const ctx = this.ctx; ctx.setTransform(1,0,0,1,0,0); ctx.clearRect(0,0,this.canvas.width,this.canvas.height); ctx.save(); ctx.translate(-CameraController.x, -CameraController.y); ctx.fillStyle = '#001D3D'; ctx.fillRect(CameraController.x, CameraController.y, this.canvas.width, this.canvas.height); this.drawBackground(ctx); Spawner.activeFish.forEach(fish => fish.draw(ctx)); this.player.draw(ctx); this.hazards.forEach(h => h.draw(ctx)); ctx.restore(); },
-    drawBackground(ctx) { const layers = 3; for (let i=0; i<layers; i++) { const offsetX = (CameraController.x * (0.05 + i*0.1)) % 2800; ctx.fillStyle = i===0 ? '#001D3D' : i===1 ? '#003566' : '#0077B6'; ctx.globalAlpha = i===0 ? 1 : i===1 ? 0.6 : 0.4; for (let x=-2800; x<11200+2800; x+=2800) { ctx.fillRect(x-offsetX, 0, 2800, 7008); } } ctx.globalAlpha = 1; }
-};
-
-const Player = new Player(0,0);
-
-document.addEventListener('DOMContentLoaded', () => { Gameplay.init(); BootScreen.show(); document.getElementById('play-btn').addEventListener('click', MainMenu.onPlay); document.getElementById('main-settings-btn').addEventListener('click', MainMenu.onSettings); document.getElementById('quit-btn').addEventListener('click', MainMenu.onQuit); document.getElementById('pause-btn').addEventListener('click', PauseOverlay.show); document.getElementById('resume-btn').addEventListener('click', PauseOverlay.onResumePressed); document.getElementById('restart-btn').addEventListener('click', PauseOverlay.onRestartPressed); document.getElementById('settings-btn').addEventListener('click', PauseOverlay.onSettingsPressed); document.getElementById('menu-btn').addEventListener('click', PauseOverlay.onMenuPressed); document.getElementById('music-toggle').addEventListener('click', e => { e.target.classList.toggle('off'); }); document.getElementById('sfx-toggle').addEventListener('click', e => { e.target.classList.toggle('off'); }); document.getElementById('settings-close').addEventListener('click', SettingsOverlay.hide); document.getElementById('music-slider').addEventListener('input', SettingsOverlay.onSliderChanged); document.getElementById('sfx-slider').addEventListener('input', SettingsOverlay.onSliderChanged); document.getElementById('haptics-switch').addEventListener('change', SettingsOverlay.onHapticsToggled); document.getElementById('joystick-radio').addEventListener('change', SettingsOverlay.onControlModeChanged); document.getElementById('tap-radio').addEventListener('change', SettingsOverlay.onControlModeChanged); document.getElementById('reset-highscore-btn').addEventListener('click', SettingsOverlay.onResetHighScore); document.getElementById('play-again-btn').addEventListener('click', GameOver.onPlayAgain); document.getElementById('gameover-menu-btn').addEventListener('click', GameOver.onMenu); document.querySelectorAll('.overlay-backdrop').forEach(bg => bg.addEventListener('click', e => { if (e.target === bg) { if (!document.getElementById('pause-overlay').classList.contains('hidden')) PauseOverlay.onResumePressed(); else if (!document.getElementById('game-over-overlay').classList.contains('hidden')) GameOver.onMenu(); } })); window.addEventListener('gamepadconnected', e => { InputManager.gamepadConnected = true; VirtualJoystick.updateVisibility(); }); window.addEventListener('gamepaddisconnected', e => { InputManager.gamepadConnected = false; VirtualJoystick.updateVisibility(); }); setInterval(() => { if (InputManager.gamepadConnected) { const gp = navigator.getGamepads()[e.gamepad.index]; if (gp) { const x = gp.axes[0]; const y = gp.axes[1]; if (Math.abs(x) > 0.15 || Math.abs(y) > 0.15) InputManager.directionChanged({x, y}); else InputManager.directionChanged({x:0,y:0}); if (gp.buttons[9].pressed) PauseOverlay.show(); } } }, 16); });
-        """.trimIndent()
+@Composable
+fun GameOverOverlay(
+    engine: GameEngine,
+    onPlayAgain: () -> Unit,
+    onMenu: () -> Unit,
+    showNewHighScore: Boolean
+) {
+    Box(
+        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth(0.9f)
+                .fillMaxHeight(0.7f)
+                .padding(24.dp),
+            colors = androidx.compose.material3.CardDefaults.cardColors(
+                containerColor = Color(0xFF0A1628).copy(alpha = 0.95f)
+            )
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(24.dp)
+            ) {
+                Text(text = "Game Over", fontSize = 48.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFF6B6B))
+                
+                if (showNewHighScore) {
+                    Text(text = "NEW HIGH SCORE!", fontSize = 36.sp, fontWeight = FontWeight.Bold, color = Color(0xFF4ECDC4))
+                }
+                
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Text(text = "Final Score: ${engine.score}", fontSize = 28.sp, color = Color(0xFFFFD166), fontWeight = FontWeight.SemiBold)
+                    Text(text = "Tier Reached: ${engine.tier}", fontSize = 28.sp, color = Color(0xFF4ECDC4), fontWeight = FontWeight.SemiBold)
+                    Text(text = "Fish Eaten: ${engine.fishEaten}", fontSize = 20.sp, color = Color.White)
+                    Text(text = "Time Survived: ${(engine.survivalTime / 60).toInt()}:${(engine.survivalTime % 60).toInt().toString().padStart(2, '0')}", fontSize = 20.sp, color = Color.White)
+                }
+                
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Button(onClick = onPlayAgain, modifier = Modifier.weight(1f).height(56.dp)) {
+                        Text(text = "Play Again", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF0A1628))
+                    }
+                    Button(onClick = onMenu, modifier = Modifier.weight(1f).height(56.dp)) {
+                        Text(text = "Main Menu", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                    }
+                }
+                
+                Text(
+                    text = "Returning to menu in 5...",
+                    fontSize = 16.sp,
+                    color = Color(0xFFA8C0D0)
+                )
+            }
+        }
     }
 }
