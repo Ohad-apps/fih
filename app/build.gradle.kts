@@ -4,10 +4,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.0.20"
 }
 android {
-    namespace = "com.fishgrowth.game"
+    namespace = "com.beehive.fishgrowth"
     compileSdk = 34
     defaultConfig {
-        applicationId = "com.fishgrowth.game"
+        applicationId = "com.beehive.fishgrowth"
         minSdk = 26
         targetSdk = 34
         versionCode = 1
