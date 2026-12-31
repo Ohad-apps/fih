@@ -1,0 +1,30 @@
+name: APK
+on:
+  push:
+    branches: [main]
+    paths: ['app/**', '.github/workflows/apk.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: build debug APK
+        working-directory: app
+        run: gradle assembleDebug --stacktrace
+      - name: publish release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK=$(find app -name '*.apk' | head -1)
+          cp "$APK" fih.apk
+          gh release create "apk-${{ github.run_number }}" fih.apk             --title "fih APK ${{ github.run_number }}"             --notes "Built by the beehive factory." ||           gh release upload "apk-${{ github.run_number }}" fih.apk --clobber
